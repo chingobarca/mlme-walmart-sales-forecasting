@@ -1,0 +1,5 @@
+split,start,end,weeks,rows,store_dept_series,holiday_weeks,rows_with_lag_52_pct,negative_sales_rows
+train,2010-02-05,2011-10-28,91,267184,3254,6,41.8,793
+validation,2011-11-04,2012-01-27,13,38798,3167,2,96.6,123
+test,2012-02-03,2012-10-26,39,115588,3204,2,97.3,369
+scoring (Kaggle test.csv),2012-11-02,2013-07-26,39,115064,3169,3,98.2,n/a
