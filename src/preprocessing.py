@@ -20,7 +20,8 @@ from sklearn.impute import SimpleImputer
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder
 
-from src.config import MARKDOWN_COLS, SALES_LAGS_WEEKS, TARGET
+from src.config import (EXTERNAL_COVARIATES, MARKDOWN_COLS, SALES_LAGS_WEEKS, TARGET,
+                        USE_EXTERNAL_COVARIATES)
 
 # Inputs used by the model, grouped by how they are preprocessed.
 #
@@ -30,7 +31,9 @@ from src.config import MARKDOWN_COLS, SALES_LAGS_WEEKS, TARGET
 #       constant there; the model could not learn their effect, yet they would be
 #       non-zero at inference, a guaranteed training-serving mismatch.
 #   CPI_imputed, Unemployment_imputed: also constant (0) in training.
-NUMERIC_FEATURES = ["Size", "Temperature", "Fuel_Price", "CPI", "Unemployment"]
+#   Temperature, Fuel_Price, CPI, Unemployment: switched off by USE_EXTERNAL_COVARIATES
+#       (see config.py); the step 3 ablation found no measurable benefit.
+NUMERIC_FEATURES = ["Size"] + (EXTERNAL_COVARIATES if USE_EXTERNAL_COVARIATES else [])
 PASSTHROUGH_FEATURES = (
     ["Store", "Dept", "IsHoliday", "is_super_bowl", "is_labor_day", "is_thanksgiving",
      "is_christmas", "week_of_year", "month", "year", "weeks_to_christmas", "has_lag_52",
@@ -39,6 +42,7 @@ PASSTHROUGH_FEATURES = (
 )  # lags stay NaN when history is missing; LightGBM handles NaN natively
 EXCLUDED_FEATURES = MARKDOWN_COLS + ["markdown_total", "markdown_recorded",
                                      "CPI_imputed", "Unemployment_imputed"]
+UNUSED_COVARIATES = [] if USE_EXTERNAL_COVARIATES else list(EXTERNAL_COVARIATES)
 CATEGORICAL_FEATURES = ["Type"]
 SERIES_KEYS = ["Store", "Dept"]
 
@@ -77,14 +81,18 @@ class SeriesStatsEncoder(BaseEstimator, TransformerMixin):
         return np.array(["series_mean", "series_median", "series_std", "series_seen"])
 
 
-def build_preprocessor() -> ColumnTransformer:
-    """Return an unfitted preprocessor. Fit it on the training split only."""
+def build_preprocessor(numeric_features: list[str] | None = None) -> ColumnTransformer:
+    """Return an unfitted preprocessor. Fit it on the training split only.
+
+    numeric_features overrides NUMERIC_FEATURES (used by the covariate ablation).
+    """
+    numeric_features = NUMERIC_FEATURES if numeric_features is None else numeric_features
     numeric = Pipeline([("impute", SimpleImputer(strategy="median"))])
     categorical = OneHotEncoder(handle_unknown="ignore", sparse_output=False)
     return ColumnTransformer(
         transformers=[
             ("series", SeriesStatsEncoder(), SERIES_KEYS),
-            ("numeric", numeric, NUMERIC_FEATURES),
+            ("numeric", numeric, numeric_features),
             ("categorical", categorical, CATEGORICAL_FEATURES),
             ("passthrough", "passthrough", PASSTHROUGH_FEATURES),
         ],

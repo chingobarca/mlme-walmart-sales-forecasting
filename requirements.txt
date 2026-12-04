@@ -13,4 +13,5 @@ uvicorn==0.32.1
 httpx==0.27.2
 # Evaluation plots + tests
 matplotlib==3.9.2
+pyparsing==3.2.0   # matplotlib dependency, pinned to avoid deprecation warnings from newer releases
 pytest==8.3.3

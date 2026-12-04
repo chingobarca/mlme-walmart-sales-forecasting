@@ -61,3 +61,28 @@ HOLIDAYS = {
 }
 
 MARKDOWN_COLS = [f"MarkDown{i}" for i in range(1, 6)]
+
+# ---------------------------------------------------------------------------
+# Model configuration (step 3)
+# ---------------------------------------------------------------------------
+# Store-week covariates whose future values come from features.csv as actuals.
+# The validation ablation in reports/model_report.md showed they change WMAE by
+# about 0.1%, so the production model does not use them: this removes the
+# "future covariates are known" assumption at no measurable cost.
+EXTERNAL_COVARIATES = ["Temperature", "Fuel_Price", "CPI", "Unemployment"]
+USE_EXTERNAL_COVARIATES = False
+
+LGBM_PARAMS = {
+    "objective": "regression",   # squared error; holiday weighting is applied via sample weights
+    "learning_rate": 0.05,
+    "num_leaves": 127,
+    "min_child_samples": 20,
+    "subsample": 0.8,
+    "subsample_freq": 1,
+    "colsample_bytree": 0.8,
+    "random_state": RANDOM_SEED,
+    "verbose": -1,
+}
+MAX_TREES = 3000
+TREE_CHECKPOINTS = [500, 1000, 1500, 2000, 2500, 3000]  # number of trees chosen on validation WMAE
+CATEGORICAL_IDS = ["Store", "Dept"]  # treated as categories by LightGBM, not as numbers

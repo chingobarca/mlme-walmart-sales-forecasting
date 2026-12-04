@@ -1,0 +1,115 @@
+{
+  "model_name": "walmart-weekly-sales-lgbm",
+  "model_version": "20261204",
+  "created_utc": "2026-12-04T10:42:22+00:00",
+  "artifact": {
+    "file": "model.joblib",
+    "sha256": "cd2d77fbed785c5495cb47662794076d36d1d8c228581b4aeee5fc45e745a68b",
+    "size_mb": 7.36
+  },
+  "task": "weekly sales regression per store-department, horizon 1-39 weeks",
+  "training_data": {
+    "start": "2010-02-05",
+    "end": "2012-10-26",
+    "rows": 421570,
+    "series": 3331
+  },
+  "split_used_for_evaluation": {
+    "train": [
+      "2010-02-05",
+      "2011-10-28"
+    ],
+    "validation": [
+      "2011-11-04",
+      "2012-01-27"
+    ],
+    "test": [
+      "2012-02-03",
+      "2012-10-26"
+    ]
+  },
+  "algorithm": "LightGBM gradient-boosted trees inside a scikit-learn Pipeline",
+  "hyperparameters": {
+    "objective": "regression",
+    "learning_rate": 0.05,
+    "num_leaves": 127,
+    "min_child_samples": 20,
+    "subsample": 0.8,
+    "subsample_freq": 1,
+    "colsample_bytree": 0.8,
+    "random_state": 42,
+    "verbose": -1,
+    "n_estimators": 1500,
+    "categorical_features": [
+      "Store",
+      "Dept"
+    ]
+  },
+  "sample_weighting": "holiday weeks x5 (matches WMAE)",
+  "input_features": [
+    "series_mean",
+    "series_median",
+    "series_std",
+    "series_seen",
+    "Size",
+    "Type_A",
+    "Type_B",
+    "Type_C",
+    "Store",
+    "Dept",
+    "IsHoliday",
+    "is_super_bowl",
+    "is_labor_day",
+    "is_thanksgiving",
+    "is_christmas",
+    "week_of_year",
+    "month",
+    "year",
+    "weeks_to_christmas",
+    "has_lag_52",
+    "sales_lag_52_3wk_mean",
+    "sales_lag_51",
+    "sales_lag_52",
+    "sales_lag_53"
+  ],
+  "raw_numeric_inputs": [
+    "Size"
+  ],
+  "excluded_columns": [
+    "MarkDown1",
+    "MarkDown2",
+    "MarkDown3",
+    "MarkDown4",
+    "MarkDown5",
+    "markdown_total",
+    "markdown_recorded",
+    "CPI_imputed",
+    "Unemployment_imputed",
+    "Temperature",
+    "Fuel_Price",
+    "CPI",
+    "Unemployment"
+  ],
+  "fallbacks": "unseen store-dept -> department average -> global average; missing year-ago sales handled natively by LightGBM",
+  "metrics": {
+    "validation": {
+      "WMAE": 2062.6309061889137,
+      "MAE": 1939.232855036175,
+      "WAPE": 0.11277565647174848,
+      "Bias": -0.0003951767473603274
+    },
+    "test": {
+      "WMAE": 1634.5674290999523,
+      "MAE": 1621.7736496433583,
+      "WAPE": 0.10236423517641995,
+      "Bias": -0.0259031326221589
+    }
+  },
+  "library_versions": {
+    "python": "3.12.7",
+    "lightgbm": "4.5.0",
+    "scikit-learn": "1.5.2",
+    "pandas": "2.2.3",
+    "numpy": "2.1.3"
+  }
+}

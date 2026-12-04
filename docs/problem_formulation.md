@@ -10,7 +10,7 @@ This document records the Phase 1 decisions: what is being predicted, from what,
 | Prediction unit | One store-department pair in one week |
 | Target | `Weekly_Sales` in USD (can be negative because of returns) |
 | Forecast horizon | 1 to 39 weeks ahead of the last week with known sales |
-| Inputs | Store attributes, calendar and holiday flags, year-ago sales lags, per-series sales statistics, store-week economic covariates (§2) |
+| Inputs | Store attributes, calendar and holiday flags, year-ago sales lags, per-series sales statistics (§2) |
 | Primary metric | WMAE: mean absolute error with holiday weeks weighted 5× |
 | Supporting metrics | MAE, WAPE |
 | Split | Time-based cutoffs, no shuffling: train / validation / test, plus an unlabelled scoring file |
@@ -40,7 +40,7 @@ where the input vector $\mathbf{x}_{s,d,T+h}$ may only contain information avail
 | Calendar | week of year, month, year, holiday flags, weeks to Christmas | Yes: known in advance |
 | Lagged sales | $y_{s,d,T+h-k}$ for $k \in \{51, 52, 53\}$, and their mean | Yes, because $k \ge 51 > H = 39$ |
 | Series statistics | mean, median and std of the pair's sales in the training split | Yes: learned from the past only |
-| External store-week covariates | Temperature, Fuel_Price, CPI, Unemployment | Provided by the dataset for future weeks (see limitation below) |
+| External store-week covariates (evaluated, not used) | Temperature, Fuel_Price, CPI, Unemployment | No: the dataset supplies their actual future values, which would not be known at a real forecast origin; excluded after the step 3 ablation (§6) |
 
 **One model for every horizon.** None of these inputs depends on how far ahead the forecast is: calendar and store attributes are fixed, and every sales lag looks back at least 51 weeks, which is beyond the longest horizon. A single global model therefore serves every horizon from 1 to 39 weeks without retraining or recursive forecasting. This is also why a model chosen on the 13-week validation window remains valid for the 39-week test window: the features are built the same way at every horizon.
 
@@ -65,7 +65,7 @@ $$\text{WAPE} = \frac{\sum_i |y_i - \hat{y}_i|}{\sum_i |y_i|}$$
 | `sales_lag_51`, `sales_lag_52`, `sales_lag_53` and their mean | "Same week last year" is the strongest single predictor of retail sales; the neighbouring weeks absorb holidays that shift by a few days between years |
 | `has_lag_52` | Tells the model when the year-ago value is missing (series younger than a year) so it can rely on other inputs |
 | `series_mean`, `series_median`, `series_std` | Each series' typical level and volatility, learned from the training split; the fallback signal for short or new series |
-| `Temperature`, `Fuel_Price`, `CPI`, `Unemployment` | Store-level weather and economic conditions that can shift footfall and spending (their availability caveat is in §6) |
+| `Temperature`, `Fuel_Price`, `CPI`, `Unemployment` (not used) | Plausible drivers of footfall and spending, so they were tested; the ablation showed no measurable benefit and their future values would not be known in production, so the final model excludes them (§6) |
 
 ## 3. Serving paradigm
 
@@ -123,11 +123,11 @@ Why this split:
 
 ## 6. Leakage safeguards
 
-The pipeline enforces four rules. They are verified by 11 executable checks that fail the run if any check fails, and the audit also lists one disclosed limitation (`reports/leakage_audit.md`). The strongest check is a target-perturbation test: every sale from the start of a forecast window onwards is replaced with random numbers, the features are rebuilt, and they must come out identical, proving no input is computed from same-week or future sales.
+The pipeline enforces four rules. They are verified by 12 executable checks that fail the run if any check fails (`reports/leakage_audit.md`). The strongest check is a target-perturbation test: every sale from the start of a forecast window onwards is replaced with random numbers, the features are rebuilt, and they must come out identical, proving no input is computed from same-week or future sales.
 
 1. **Fitted transformations learn from training data only.** The median imputer, the store-type one-hot encoder and the per-series sales statistics are fitted on the training split and only applied to validation, test and scoring data. The audit confirms that the learned series means equal train-only means and differ from train+validation means.
 2. **Lags never reach into the forecast window.** The shortest sales lag (51 weeks) is longer than the longest horizon (39 weeks). For the test window (origin 27 Jan 2012) the latest sales value any lag reads is from 4 Nov 2011.
 3. **Cleaning is causal.** The pipeline itself computes no statistics: markdowns become 0 plus a flag, and CPI/Unemployment are forward-filled per store. The audit re-runs the cleaning with all post-cutoff rows removed and confirms that earlier values do not change.
 4. **No feature whose availability differs between training and serving.** MarkDown1–5 (and their total and flag) are constant in the training split because no markdowns were recorded before Nov 2011, but they are non-zero at inference. A model cannot learn their effect, and including them would create a guaranteed training-serving mismatch, so they are excluded and kept only for monitoring. The same applies to the CPI/Unemployment imputation flags.
 
-**Known limitation (disclosed, not hidden).** `features.csv` supplies the *actual* Temperature, Fuel_Price, CPI and Unemployment for future weeks. At a real forecast origin these would be forecasts, not actuals. They are treated as known-in-advance covariates, and step 3 includes an ablation that trains the model without them to measure how much the result depends on them.
+**Future external covariates: identified, measured, removed.** `features.csv` supplies the *actual* Temperature, Fuel_Price, CPI and Unemployment for future weeks, which a real forecast origin would not have. Rather than accept this as a hidden advantage, step 3 measured it: on validation, adding these columns changes WMAE by about 0.1% (`reports/model_report.md`). The production model therefore excludes them (`USE_EXTERNAL_COVARIATES = False` in `src/config.py`), and audit check 12 verifies that none of them reaches the model.
