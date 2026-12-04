@@ -4,7 +4,7 @@ This document records the Phase 1 decisions: what is being predicted, from what,
 
 ## 1. Business objective
 
-Walmart plans inventory, staffing and promotions per store and department, one week at a time. The objective is to **forecast weekly sales for every store-department pair up to 39 weeks ahead**, so that planners can order stock and schedule staff before the season starts.
+The assumed use case is a retail planning team that sets inventory and staffing per store and department, one week at a time. The objective is to **forecast weekly sales for every store-department pair up to 39 weeks ahead**, so that planners can order stock and schedule staff before the season starts.
 
 Errors in holiday weeks (Super Bowl, Labor Day, Thanksgiving, Christmas) are the most expensive. Demand peaks in those weeks: under-forecasting causes stock-outs and lost sales, and over-forecasting leaves costly surplus stock. The evaluation therefore weights holiday weeks five times more than normal weeks, following the dataset's original business metric.
 
@@ -27,6 +27,8 @@ where the input vector $\mathbf{x}_{s,d,T+h}$ may only contain information avail
 | Lagged sales | $y_{s,d,T+h-k}$ for $k \in \{51, 52, 53\}$, and their mean | Yes, because $k \ge 51 > H = 39$ |
 | Series statistics | mean, median and std of the pair's sales in the training split | Yes: learned from the past only |
 | External store-week covariates | Temperature, Fuel_Price, CPI, Unemployment | Provided by the dataset for future weeks (see limitation below) |
+
+**One model for every horizon.** None of these inputs depends on how far ahead the forecast is: calendar and store attributes are fixed, and every sales lag looks back at least 51 weeks, which is beyond the longest horizon. A single global model therefore serves every horizon from 1 to 39 weeks without retraining or recursive forecasting. This is also why a model chosen on the 13-week validation window remains valid for the 39-week test window: the features are built the same way at every horizon.
 
 **Objective (business metric): Weighted Mean Absolute Error**
 
@@ -51,7 +53,8 @@ Source: Walmart Recruiting – Store Sales Forecasting (Kaggle). The full profil
 | 1,285 negative sales rows (0.30%) | Kept as real returns; clipping would bias forecasts upward |
 | MarkDown1–5 are missing until 11 Nov 2011, i.e. for the whole training split | Excluded from the model (see §6) |
 | CPI and Unemployment are missing only for May–Jul 2013 | Forward-filled per store (past values only) and flagged |
-| 11 store-department pairs in `test.csv` never appear in `train.csv` | Fallback to department-level, then global statistics |
+| 11 store-department pairs in `test.csv` never appear anywhere in `train.csv` | Fallback to department-level, then global statistics |
+| A model fitted on the training split alone has not seen pairs that first appear later (451 scoring rows) | Before scoring the real file, the final model is refitted on all labelled data (train + validation + test), with the same pipeline and hyperparameters, so only the 11 genuinely new pairs need the fallback |
 
 ![Weekly sales with the split](../reports/figures/sales_timeline_splits.png)
 
@@ -73,7 +76,7 @@ Why this split:
 
 ## 6. Leakage safeguards
 
-The pipeline enforces four rules, and each is verified in code by an audit that fails the run if any check fails (`reports/leakage_audit.md`):
+The pipeline enforces four rules. They are verified by 11 executable checks that fail the run if any check fails, and the audit also lists one disclosed limitation (`reports/leakage_audit.md`). The strongest check is a target-perturbation test: every sale from the start of a forecast window onwards is replaced with random numbers, the features are rebuilt, and they must come out identical, proving no input is computed from same-week or future sales.
 
 1. **Fitted transformations learn from training data only.** The median imputer, the store-type one-hot encoder and the per-series sales statistics are fitted on the training split and only applied to validation, test and scoring data. The audit confirms that the learned series means equal train-only means and differ from train+validation means.
 2. **Lags never reach into the forecast window.** The shortest sales lag (51 weeks) is longer than the longest horizon (39 weeks). For the test window (origin 27 Jan 2012) the latest sales value any lag reads is from 4 Nov 2011.

@@ -83,3 +83,18 @@ def test_series_encoder_fallbacks_and_train_only_fit():
     out = enc.transform(new)
     assert out["series_mean"].tolist() == pytest.approx([15.0, 107.5, 107.5])
     assert out["series_seen"].tolist() == [1, 0, 0]  # unseen pair -> dept mean; unseen dept -> global
+
+
+def test_perturbation_check_detects_a_leaky_lag(monkeypatch):
+    """Negative control: a 1-week lag must change when the forecast window's sales change."""
+    import src.data_pipeline as dp
+    sales = weekly_sales()
+    start = sales.Date.iloc[100]
+    rows = sales.loc[sales.Date >= start, ["Store", "Dept", "Date"]]
+    scrambled = sales.copy()
+    scrambled.loc[scrambled.Date >= start, TARGET] = -1.0
+    safe = dp.add_sales_lags(rows, sales).reset_index(drop=True)
+    assert safe.equals(dp.add_sales_lags(rows, scrambled).reset_index(drop=True))
+    monkeypatch.setattr(dp, "SALES_LAGS_WEEKS", [1, 52])
+    leaky = dp.add_sales_lags(rows, sales).reset_index(drop=True)
+    assert not leaky.equals(dp.add_sales_lags(rows, scrambled).reset_index(drop=True))

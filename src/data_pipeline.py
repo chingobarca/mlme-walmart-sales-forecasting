@@ -146,12 +146,17 @@ def assign_split(dates: pd.Series) -> pd.Series:
 # ---------------------------------------------------------------------------
 # 6. Leakage audit: executable checks, written to reports/leakage_audit.md
 # ---------------------------------------------------------------------------
-def leakage_audit(table: pd.DataFrame, scoring: pd.DataFrame,
-                  raw_features: pd.DataFrame) -> list[tuple[str, bool, str]]:
+def leakage_audit(table: pd.DataFrame, scoring: pd.DataFrame, raw_sales: pd.DataFrame,
+                  raw_features: pd.DataFrame) -> list[tuple[str, str, str]]:
+    """Run every leakage check. Each returns (name, status, evidence).
+
+    status is PASS or FAIL for executable checks; WARN marks a known limitation
+    that is disclosed rather than silently accepted. Any FAIL stops the pipeline.
+    """
     checks = []
 
     def check(name: str, passed: bool, detail: str) -> None:
-        checks.append((name, bool(passed), detail))
+        checks.append((name, "PASS" if passed else "FAIL", detail))
 
     # 1. Splits are disjoint and in time order
     ranges = {s: (table.loc[table.split == s, "Date"].min(), table.loc[table.split == s, "Date"].max())
@@ -160,39 +165,59 @@ def leakage_audit(table: pd.DataFrame, scoring: pd.DataFrame,
     check("Splits are disjoint and strictly time-ordered", ordered,
           "; ".join(f"{s}: {a.date()} to {b.date()}" for s, (a, b) in ranges.items()))
 
-    # 2. No row assigned to two splits, no labelled row left unassigned
+    # 2. Every labelled row is in exactly one split
     check("Every labelled row belongs to exactly one split", table["split"].notna().all(),
           f"{table['split'].isna().sum()} unassigned rows")
 
-    # 3. Lag sources lie before each split's forecast origin
-    worst = []
+    # 3. Lag sources lie before each forecast origin
+    windows = []
     for s, (start, _) in SPLITS.items():
+        if s == "train":
+            continue
         origin = start - pd.Timedelta(weeks=1)
         part = table[table.split == s]
         latest_source = part["Date"].max() - pd.Timedelta(weeks=MIN_LAG_WEEKS)
         horizon = (part["Date"].max() - origin).days // 7
-        worst.append((s, origin, latest_source, horizon))
-    lag_ok = all(src <= origin for s, origin, src, _ in worst if s != "train")
-    check("Lag features never read sales from inside a forecast window", lag_ok,
+        windows.append((s, origin, latest_source, horizon))
+    check("Lag features never read sales from inside a forecast window",
+          all(src <= origin for _, origin, src, _ in windows),
           "; ".join(f"{s}: origin {o.date()}, latest lag source {src.date()}, horizon {h} wk"
-                    for s, o, src, h in worst if s != "train"))
+                    for s, o, src, h in windows))
 
     # 4. Minimum lag is longer than the forecast horizon
     check("Shortest lag exceeds the longest horizon", MIN_LAG_WEEKS > MAX_HORIZON_WEEKS,
           f"min lag {MIN_LAG_WEEKS} weeks > horizon {MAX_HORIZON_WEEKS} weeks")
 
-    # 5. Lag values match the true historical sales (spot check on every row with a lag)
-    probe = table.dropna(subset=["sales_lag_52"]).sample(n=min(2000, len(table)), random_state=0)
-    lookup = table.set_index(KEYS)[TARGET]
-    src_keys = list(zip(probe.Store, probe.Dept, probe.Date - pd.Timedelta(weeks=52)))
-    matches = (lookup.reindex(src_keys).to_numpy() == probe["sales_lag_52"].to_numpy()).mean()
-    check("sales_lag_52 equals the actual sale exactly 52 weeks earlier", matches == 1.0,
-          f"{matches:.1%} of 2,000 sampled rows match")
+    # 5. Every lag value equals the actual sale exactly k weeks earlier (all rows, all lags)
+    lookup = raw_sales.set_index(KEYS)[TARGET]
+    verified, total = 0, 0
+    for k in SALES_LAGS_WEEKS:
+        rows = table.dropna(subset=[f"sales_lag_{k}"])
+        src = pd.MultiIndex.from_arrays([rows.Store, rows.Dept, rows.Date - pd.Timedelta(weeks=k)])
+        verified += int((lookup.reindex(src).to_numpy() == rows[f"sales_lag_{k}"].to_numpy()).sum())
+        total += len(rows)
+    check("Every lag value equals the actual sale exactly k weeks earlier", verified == total,
+          f"{verified:,} of {total:,} lag values verified (lags {SALES_LAGS_WEEKS})")
 
-    # 6. No feature is derived from the same-week target
-    feature_cols = [c for c in table.columns if c not in KEYS + [TARGET, "split"]]
-    same_week = [c for c in feature_cols if table[c].equals(table[TARGET])]
-    check("No feature is a copy of the target", not same_week, f"suspicious columns: {same_week or 'none'}")
+    # 6. Target-perturbation test: features of a forecast window do not depend on that
+    #    window's sales. Replace every sale from the window start onwards with random
+    #    numbers, rebuild the features, and require them to be identical.
+    rng = np.random.default_rng(0)
+    sales_cols = [f"sales_lag_{k}" for k in SALES_LAGS_WEEKS] + ["sales_lag_52_3wk_mean", "has_lag_52"]
+    unchanged = []
+    for s in ("validation", "test"):
+        start = SPLITS[s][0]
+        scrambled = raw_sales.copy()
+        future = scrambled.Date >= start
+        scrambled.loc[future, TARGET] = rng.normal(0, 1e6, future.sum())
+        rows = table.loc[table.split == s, KEYS]
+        original = add_sales_lags(rows, raw_sales)[sales_cols].reset_index(drop=True)
+        rebuilt = add_sales_lags(rows, scrambled)[sales_cols].reset_index(drop=True)
+        unchanged.append((s, len(rows), original.equals(rebuilt)))
+    check("No input is computed from same-week or future sales (target-perturbation test)",
+          all(ok for _, _, ok in unchanged),
+          "; ".join(f"{s}: features of {n:,} rows unchanged after replacing all sales from "
+                    f"{SPLITS[s][0].date()} onwards with random values" for s, n, ok in unchanged))
 
     # 7. Scoring input has no labels and starts after all labelled data
     check("Scoring input (Kaggle test.csv) has no target column", TARGET not in scoring.columns,
@@ -204,13 +229,13 @@ def leakage_audit(table: pd.DataFrame, scoring: pd.DataFrame,
     cutoff = SPLITS["train"][1]
     full = clean_features(raw_features).set_index(["Store", "Date"]).sort_index()
     past_only = clean_features(raw_features[raw_features.Date <= cutoff]).set_index(["Store", "Date"]).sort_index()
-    same = full.loc[past_only.index].equals(past_only)
-    check("Feature cleaning uses no future information", same,
+    check("Feature cleaning uses no future information", full.loc[past_only.index].equals(past_only),
           f"cleaned values up to {cutoff.date()} are identical with and without later rows "
           "(markdowns -> 0 + flag; CPI/Unemployment -> per-store forward fill)")
 
     # 9. Fitted preprocessing learns from the training split only
-    from src.preprocessing import build_preprocessor
+    from src.preprocessing import (EXCLUDED_FEATURES, NUMERIC_FEATURES, PASSTHROUGH_FEATURES,
+                                   build_preprocessor)
     train = table[table.split == "train"]
     pre = build_preprocessor().fit(train, train[TARGET])
     enc = pre.named_transformers_["series"]
@@ -226,14 +251,21 @@ def leakage_audit(table: pd.DataFrame, scoring: pd.DataFrame,
           f"fitted on {enc.n_rows_fitted_:,} training rows; learned series means equal train-only "
           f"means and differ from train+validation means; imputer medians: {len(imputer_medians)} columns")
 
-    # 10. No model input is constant in training but varies at inference (availability shift)
-    from src.preprocessing import EXCLUDED_FEATURES, NUMERIC_FEATURES, PASSTHROUGH_FEATURES
+    # 10. Feature-availability shift: no model input is constant in training, and every
+    #     column whose training values differ from its scoring values is excluded
     model_inputs = [c for c in NUMERIC_FEATURES + PASSTHROUGH_FEATURES if c not in ("Store", "Dept")]
     constant = [c for c in model_inputs if train[c].nunique(dropna=True) <= 1]
-    shifted = [c for c in EXCLUDED_FEATURES if train[c].nunique() <= 1 < scoring[c].nunique()]
+    shifted = [c for c in EXCLUDED_FEATURES
+               if train[c].nunique() <= 1 and set(scoring[c].dropna().unique()) != set(train[c].dropna().unique())]
     check("No model input is constant in training (feature-availability shift)", not constant,
           f"constant model inputs: {constant or 'none'}; excluded because constant in training "
-          f"but varying at inference: {', '.join(shifted)}")
+          f"but different at inference: {', '.join(shifted)}")
+
+    # 11. Disclosed limitation (not an executable check)
+    checks.append(("External covariates for future weeks are actual values, not forecasts", "WARN",
+                   "Temperature, Fuel_Price, CPI and Unemployment in features.csv are observed values; "
+                   "at a real forecast origin they would be forecasts. Disclosed in "
+                   "docs/problem_formulation.md and measured by an ablation in step 3"))
     return checks
 
 
@@ -258,11 +290,16 @@ def write_reports(table: pd.DataFrame, scoring: pd.DataFrame, checks) -> None:
                  "negative_sales_rows": "n/a"})
     pd.DataFrame(rows).to_csv(REPORT_DIR / "split_summary.csv", index=False)
 
+    n_pass = sum(st == "PASS" for _, st, _ in checks)
+    n_exec = sum(st in ("PASS", "FAIL") for _, st, _ in checks)
     lines = ["# Leakage audit", "",
-             "Generated by `python -m src.data_pipeline`. Every check below is executed in code.", "",
+             "Generated by `python -m src.data_pipeline`. PASS/FAIL rows are executed in code and any "
+             "FAIL stops the pipeline; WARN rows are known limitations, disclosed rather than hidden.", "",
+             f"Result: {n_pass} of {n_exec} executable checks pass; "
+             f"{sum(st == 'WARN' for _, st, _ in checks)} disclosed limitation.", "",
              "| # | Check | Result | Evidence |", "|---|---|---|---|"]
-    for i, (name, passed, detail) in enumerate(checks, 1):
-        lines.append(f"| {i} | {name} | {'PASS' if passed else 'FAIL'} | {detail} |")
+    for i, (name, status, detail) in enumerate(checks, 1):
+        lines.append(f"| {i} | {name} | {status} | {detail} |")
     (REPORT_DIR / "leakage_audit.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
@@ -279,11 +316,11 @@ def run() -> None:
 
     scoring = build_table(raw["test"], history, features, raw["stores"])
 
-    checks = leakage_audit(table, scoring, raw["features"])
+    checks = leakage_audit(table, scoring, raw["train"], raw["features"])
     write_reports(table, scoring, checks)
-    failed = [c for c in checks if not c[1]]
-    for name, passed, detail in checks:
-        log.info("%s  %s  (%s)", "PASS" if passed else "FAIL", name, detail)
+    failed = [c for c in checks if c[1] == "FAIL"]
+    for name, status, detail in checks:
+        log.info("%s  %s  (%s)", status, name, detail)
     if failed:
         raise RuntimeError(f"Leakage audit failed: {[c[0] for c in failed]}")
 

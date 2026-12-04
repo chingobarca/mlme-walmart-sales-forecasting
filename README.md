@@ -101,7 +101,7 @@ The pipeline stops with an error if any leakage check fails. Results:
 | Test | 3 Feb 2012 – 26 Oct 2012 | 39 | 115,588 | 2 |
 | Scoring (Kaggle test.csv) | 2 Nov 2012 – 26 Jul 2013 | 39 | 115,064 | 3 |
 
-See `docs/problem_formulation.md` for the reasoning and `reports/leakage_audit.md` for the 11 automated checks.
+See `docs/problem_formulation.md` for the reasoning and `reports/leakage_audit.md` for the 11 automated checks and 1 disclosed limitation.
 
 ## Data
 
