@@ -1,0 +1,16 @@
+# Kaggle competition data must not be redistributed: keep the raw CSVs local only
+data/raw/*.csv
+data/processed/
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+# Large or generated artefacts (small model files are committed in a later step)
+*.log
+# OS / editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

@@ -1,0 +1,16 @@
+# Pinned dependencies (tested on Python 3.10–3.13, Windows / macOS / Linux)
+# Core data + modelling
+numpy==2.1.3
+pandas==2.2.3
+scikit-learn==1.5.2
+lightgbm==4.5.0
+scipy==1.14.1
+joblib==1.4.2
+# Serving (optional online path) + validation
+fastapi==0.115.5
+pydantic==2.9.2
+uvicorn==0.32.1
+httpx==0.27.2
+# Evaluation plots + tests
+matplotlib==3.9.2
+pytest==8.3.3
