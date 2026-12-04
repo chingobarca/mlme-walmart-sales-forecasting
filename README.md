@@ -1,6 +1,6 @@
 # Mini Production ML System: Walmart Weekly Sales Forecasting
 
-ML Model Engineering (BITS Pilani WILP) · Graded Assignment 1 · Option C: Retail Demand / Sales Forecasting
+ML Model Engineering · Graded Assignment 1 · Option C: Retail Demand / Sales Forecasting
 
 > Status: **Step 1 – project setup.** Later steps add the data pipeline, models, batch scoring, benchmarks and monitoring.
 
