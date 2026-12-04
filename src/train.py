@@ -6,14 +6,17 @@ Run after the data pipeline, from the repository root:
 What it does
     1. Baselines: seasonal naive ("same week last year") and per-series mean.
     2. LightGBM on the validation split: picks the number of trees by validation WMAE
-       and runs two ablations (holiday weighting on/off, external covariates on/off).
+       and runs three ablations (holiday weighting, trend feature, external covariates).
+       Validation errors also calibrate the 80% prediction intervals.
     3. Test evaluation: refits on train + validation with the chosen settings and
-       scores the untouched 39-week test window; breaks errors down by segment.
+       scores the untouched 39-week test window; breaks errors down by segment and
+       checks how often actuals fall inside the prediction intervals.
     4. Production model: refits on all labelled data and saves the whole pipeline
-       (fitted preprocessing + model) to artifacts/, with a metadata file.
+       (fitted preprocessing + model) to artifacts/, with the interval calibration
+       and a metadata file.
 
 Outputs
-    artifacts/model.joblib, artifacts/model_metadata.json
+    artifacts/model.joblib, artifacts/prediction_intervals.json, artifacts/model_metadata.json
     reports/metrics.json, reports/model_report.md, reports/figures/*.png
 """
 from __future__ import annotations
@@ -31,6 +34,7 @@ import lightgbm as lgb
 import matplotlib
 
 matplotlib.use("Agg")
+import matplotlib.dates as mdates
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
@@ -38,8 +42,10 @@ import sklearn
 from sklearn.pipeline import Pipeline
 
 from src.config import (ARTIFACT_DIR, CATEGORICAL_IDS, EXTERNAL_COVARIATES, FIGURE_DIR,
-                        HOLIDAY_WEIGHT, LGBM_PARAMS, MAX_TREES, PROCESSED_DIR, REPORT_DIR, SPLITS,
-                        TARGET, TREE_CHECKPOINTS, USE_EXTERNAL_COVARIATES)
+                        HOLIDAY_WEIGHT, INTERVAL_BINS, INTERVAL_LEVEL, LGBM_PARAMS, MAX_TREES,
+                        PROCESSED_DIR, REPORT_DIR, SPLITS, TARGET, TREE_CHECKPOINTS,
+                        USE_EXTERNAL_COVARIATES)
+from src.intervals import IntervalCalibrator, coverage, mean_width
 from src.metrics import breakdown, evaluate, holiday_weights
 from src.preprocessing import EXCLUDED_FEATURES, NUMERIC_FEATURES, build_preprocessor
 
@@ -56,10 +62,11 @@ def load_split(name: str) -> pd.DataFrame:
     return pd.read_csv(path, parse_dates=["Date"])
 
 
-def build_model(n_trees: int = MAX_TREES, numeric_features: list[str] | None = None) -> Pipeline:
+def build_model(n_trees: int = MAX_TREES, numeric_features: list[str] | None = None,
+                trend: bool = True) -> Pipeline:
     """Preprocessing + LightGBM as one scikit-learn pipeline (one artifact to serve)."""
     return Pipeline([
-        ("preprocess", build_preprocessor(numeric_features)),
+        ("preprocess", build_preprocessor(numeric_features, trend=trend)),
         ("model", lgb.LGBMRegressor(n_estimators=n_trees, **LGBM_PARAMS)),
     ])
 
@@ -137,6 +144,39 @@ def plot_segment_errors(seg: pd.DataFrame) -> None:
     plt.close(fig)
 
 
+def plot_interval_examples(test: pd.DataFrame, pairs=((1, 1), (20, 92))) -> None:
+    """Forecast and 80% interval against actual sales for two example series."""
+    fig, axes = plt.subplots(1, len(pairs), figsize=(11, 3.4))
+    for ax, (store, dept) in zip(axes, pairs):
+        s = test[(test.Store == store) & (test.Dept == dept)].sort_values("Date")
+        ax.fill_between(s.Date, s.pi_lower / 1e3, s.pi_upper / 1e3, color="#2b8cbe", alpha=0.18,
+                        label=f"{INTERVAL_LEVEL:.0%} prediction interval")
+        ax.plot(s.Date, s[TARGET] / 1e3, color="#1f2d3d", lw=1.8, label="Actual")
+        ax.plot(s.Date, s.pred_model / 1e3, color="#2b8cbe", lw=1.4, label="Forecast")
+        ax.set_title(f"Store {store}, Dept {dept}", fontsize=10)
+        ax.set_ylabel("Weekly sales (USD thousand)")
+        ax.xaxis.set_major_locator(mdates.MonthLocator(interval=2))
+        ax.xaxis.set_major_formatter(mdates.DateFormatter("%b %Y"))
+        ax.tick_params(axis="x", labelsize=8)
+    axes[0].legend(frameon=False, fontsize=8)
+    fig.suptitle("Test window: forecast with prediction interval (two example series)", fontsize=11)
+    fig.tight_layout()
+    fig.savefig(FIGURE_DIR / "test_prediction_intervals.png", dpi=160)
+    plt.close(fig)
+
+
+def interval_check(calibrator: IntervalCalibrator, df: pd.DataFrame) -> dict:
+    """Coverage and width on df (columns pred_model and the target)."""
+    lower, upper = calibrator.predict(df["pred_model"])
+    hol = df["IsHoliday"].to_numpy() == 1
+    size_band = pd.qcut(df["pred_model"], 10, labels=False).to_numpy()
+    inside = (df[TARGET].to_numpy() >= lower) & (df[TARGET].to_numpy() <= upper)
+    return {"coverage": coverage(df[TARGET], lower, upper), "mean_width": mean_width(lower, upper),
+            "coverage_holiday_weeks": float(inside[hol].mean()),
+            "coverage_normal_weeks": float(inside[~hol].mean()),
+            "coverage_by_forecast_decile": [float(inside[size_band == b].mean()) for b in range(10)]}
+
+
 def plot_importance(model: Pipeline) -> pd.DataFrame:
     booster = model.named_steps["model"].booster_
     imp = pd.DataFrame({"feature": booster.feature_name(),
@@ -177,9 +217,14 @@ def run() -> None:
 
     log.info("Ablation: no holiday weighting")
     _, val_unweighted, _ = select_trees(fit(build_model(), train, weighted=False), valid)
+    log.info("Ablation: no trend feature")
+    _, val_no_trend, _ = select_trees(fit(build_model(trend=False), train), valid)
     log.info("Ablation: %s external covariates", "without" if USE_EXTERNAL_COVARIATES else "with")
     alt_numeric = (["Size"] if USE_EXTERNAL_COVARIATES else ["Size"] + EXTERNAL_COVARIATES)
     _, val_alt_cov, _ = select_trees(fit(build_model(numeric_features=alt_numeric), train), valid)
+
+    # Prediction intervals: calibrate on validation errors of the train-only model
+    val_calibrator = IntervalCalibrator().fit(predict(main, valid, best_trees), valid[TARGET])
 
     # 2. Test: refit on train + validation, score the untouched test window ----
     train_valid = pd.concat([train, valid], ignore_index=True)
@@ -192,6 +237,12 @@ def run() -> None:
     test["pred_naive"] = test_baselines["Seasonal naive (same week last year)"]
     test_metrics = {"LightGBM": evaluate(test[TARGET], test["pred_model"], test["IsHoliday"])}
     test_metrics.update({k: evaluate(test[TARGET], p, test["IsHoliday"]) for k, p in test_baselines.items()})
+
+    # Interval check on test: banded calibration vs one band for all forecast sizes
+    test["pi_lower"], test["pi_upper"] = val_calibrator.predict(test["pred_model"])
+    intervals = {"validation_calibrated": interval_check(val_calibrator, test),
+                 "single_band": interval_check(
+                     IntervalCalibrator(n_bins=1).fit(predict(main, valid, best_trees), valid[TARGET]), test)}
 
     # Segment breakdowns on test
     test["week_type"] = np.where(test.IsHoliday == 1, "Holiday weeks", "Normal weeks")
@@ -216,7 +267,7 @@ def run() -> None:
 
     # 3. Production model: refit on all labelled data and export ----------------
     all_labelled = pd.concat([train, valid, test.drop(columns=[c for c in test.columns
-                                                              if c.startswith("pred_") or c in ("week_type", "history")])],
+                                                              if c.startswith(("pred_", "pi_")) or c in ("week_type", "history")])],
                              ignore_index=True)
     log.info("Production stage: refitting on all %s labelled rows", f"{len(all_labelled):,}")
     prod_model = fit(build_model(best_trees), all_labelled)
@@ -225,6 +276,13 @@ def run() -> None:
     sha256 = hashlib.sha256(model_path.read_bytes()).hexdigest()
     importance = plot_importance(prod_model)
 
+    # Production intervals: recalibrated on the test-stage errors, i.e. a model forecasting
+    # 39 weeks ahead of its last training week, exactly like the production scoring run
+    prod_calibrator = IntervalCalibrator().fit(test["pred_model"], test[TARGET])
+    interval_path = ARTIFACT_DIR / "prediction_intervals.json"
+    prod_calibrator.save(interval_path, calibrated_on=f"test-window errors ({SPLITS['test'][0].date()} to "
+                         f"{SPLITS['test'][1].date()}) of the model trained up to {SPLITS['validation'][1].date()}")
+
     feature_names = list(prod_model.named_steps["preprocess"].get_feature_names_out())
     metadata = {
         "model_name": "walmart-weekly-sales-lgbm",
@@ -232,6 +290,9 @@ def run() -> None:
         "created_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "artifact": {"file": "model.joblib", "sha256": sha256,
                      "size_mb": round(model_path.stat().st_size / 1e6, 2)},
+        "prediction_intervals": {"file": interval_path.name, "level": INTERVAL_LEVEL, "bands": INTERVAL_BINS,
+                                 "sha256": hashlib.sha256(interval_path.read_bytes()).hexdigest(),
+                                 "method": "empirical error quantiles per band of forecast size"},
         "task": "weekly sales regression per store-department, horizon 1-39 weeks",
         "training_data": {"start": str(all_labelled.Date.min().date()),
                           "end": str(all_labelled.Date.max().date()), "rows": len(all_labelled),
@@ -244,9 +305,10 @@ def run() -> None:
         "input_features": feature_names,
         "raw_numeric_inputs": NUMERIC_FEATURES,
         "excluded_columns": EXCLUDED_FEATURES + ([] if USE_EXTERNAL_COVARIATES else EXTERNAL_COVARIATES),
-        "fallbacks": "unseen store-dept -> department average -> global average; "
+        "fallbacks": "unseen store-dept -> department average -> global average, trend 0; "
                      "missing year-ago sales handled natively by LightGBM",
-        "metrics": {"validation": val_model, "test": test_metrics["LightGBM"]},
+        "metrics": {"validation": val_model, "test": test_metrics["LightGBM"],
+                    "test_interval_coverage": intervals["validation_calibrated"]["coverage"]},
         "library_versions": {"python": platform.python_version(), "lightgbm": lgb.__version__,
                              "scikit-learn": sklearn.__version__, "pandas": pd.__version__,
                              "numpy": np.__version__},
@@ -256,13 +318,16 @@ def run() -> None:
     # 4. Reports ----------------------------------------------------------------
     plot_test_forecast(test)
     plot_segment_errors(seg)
+    plot_interval_examples(test)
     metrics = {"validation": {"LightGBM": val_model, **val_baselines,
                               "LightGBM without holiday weighting": val_unweighted,
+                              "LightGBM without trend feature": val_no_trend,
                               ("LightGBM without external covariates" if USE_EXTERNAL_COVARIATES
                                else "LightGBM with external covariates"): val_alt_cov},
                "validation_tree_curve": curve, "chosen_trees": best_trees,
                "test": test_metrics,
                "test_segments": seg.to_dict(orient="records"),
+               "test_prediction_intervals": intervals,
                "test_absolute_error_usd": {"model_total": abs_err_model, "naive_total": abs_err_naive,
                                            "model_holiday_weeks": hol_err_model,
                                            "naive_holiday_weeks": hol_err_naive}}
@@ -307,14 +372,38 @@ def write_model_report(metrics: dict, seg: pd.DataFrame, importance: pd.DataFram
         f"from {v['LightGBM without holiday weighting']['WMAE']:,.0f} (unweighted) to {v['LightGBM']['WMAE']:,.0f}. "
         "This is the regression counterpart of a class-weighted loss: the rare, high-cost weeks get proportionally more "
         "influence on the fitted trees.",
+        f"* **Trend feature:** each series' yearly growth rate (`series_trend`, fitted on training data only) "
+        f"changes validation WMAE from {v['LightGBM without trend feature']['WMAE']:,.0f} (without) to "
+        f"{v['LightGBM']['WMAE']:,.0f} (with). The year-ago lags carry most of the trend information; the explicit "
+        "slope adds a small refinement and is kept because validation is where all model choices are made.",
         f"* **External covariates:** {alt_name} gives WMAE {v[alt_name]['WMAE']:,.0f} versus {v['LightGBM']['WMAE']:,.0f} "
-        f"for the chosen model ({'with' if USE_EXTERNAL_COVARIATES else 'without'} them). The difference is negligible, "
+        f"for the chosen model ({'with' if USE_EXTERNAL_COVARIATES else 'without'} them). They bring no improvement, "
         "so the production model leaves them out and does not depend on future weather or economic values.",
         "", "## Test error by segment", "",
         "| Segment | Rows | Model WMAE | Naive WMAE | Model WAPE | Naive WAPE |", "|---|---|---|---|---|---|",
     ]
     lines += [f"| {r.segment} | {r.rows:,} | {r.model_WMAE:,.0f} | {r.naive_WMAE:,.0f} | {r.model_WAPE:.2%} | "
               f"{r.naive_WAPE:.2%} |" for r in seg.itertuples()]
+    pi, single = metrics["test_prediction_intervals"]["validation_calibrated"], metrics["test_prediction_intervals"]["single_band"]
+    lines += ["", f"## Prediction intervals ({INTERVAL_LEVEL:.0%})", "",
+              f"Each forecast gets a range: forecast + the {(1 - INTERVAL_LEVEL) / 2:.0%} and "
+              f"{1 - (1 - INTERVAL_LEVEL) / 2:.0%} quantiles of past errors, calibrated separately for "
+              f"{INTERVAL_BINS} bands of forecast size (`src/intervals.py`). The intervals below were calibrated on "
+              "validation errors and checked on the untouched test window.", "",
+              "| Check on test | Value |", "|---|---|",
+              f"| Coverage (target {INTERVAL_LEVEL:.0%}) | {pi['coverage']:.1%} |",
+              f"| Coverage in holiday weeks | {pi['coverage_holiday_weeks']:.1%} |",
+              f"| Coverage in normal weeks | {pi['coverage_normal_weeks']:.1%} |",
+              f"| Average interval width | ${pi['mean_width']:,.0f} |",
+              f"| Coverage range across forecast-size deciles | {min(pi['coverage_by_forecast_decile']):.0%} – "
+              f"{max(pi['coverage_by_forecast_decile']):.0%} |", "",
+              f"Why bands: a single error range for all series gives similar overall coverage ({single['coverage']:.1%}) "
+              f"but is wrong at both ends: {single['coverage_by_forecast_decile'][0]:.0%} coverage for the smallest "
+              f"tenth of forecasts and only {single['coverage_by_forecast_decile'][-1]:.0%} for the largest tenth. "
+              "Coverage above the target is expected here, because validation contains the volatile "
+              "Thanksgiving–Christmas weeks and so produces slightly wide ranges.", "",
+              "The production calibration (`artifacts/prediction_intervals.json`) is refitted on the test-window errors, "
+              "which come from a model forecasting 39 weeks beyond its training data, exactly like the production scoring run."]
     top = importance.head(8)
     lines += ["", "## Most important features (production model, share of split gain)", "",
               "| Feature | Share |", "|---|---|"]
@@ -332,7 +421,8 @@ def write_model_report(metrics: dict, seg: pd.DataFrame, importance: pd.DataFram
               f"`artifacts/model.joblib` ({meta['artifact']['size_mb']} MB, sha256 `{meta['artifact']['sha256'][:16]}…`): "
               "the fitted preprocessing and the LightGBM model in one scikit-learn pipeline, refitted on all labelled "
               f"data ({meta['training_data']['start']} to {meta['training_data']['end']}, "
-              f"{meta['training_data']['rows']:,} rows). Lineage, parameters, features and metrics are in "
+              f"{meta['training_data']['rows']:,} rows). The interval calibration is in "
+              "`artifacts/prediction_intervals.json`, and lineage, parameters, features and metrics are in "
               "`artifacts/model_metadata.json`.", ""]
     (REPORT_DIR / "model_report.md").write_text("\n".join(lines), encoding="utf-8")
 

@@ -1,11 +1,18 @@
 {
   "model_name": "walmart-weekly-sales-lgbm",
   "model_version": "20261204",
-  "created_utc": "2026-12-04T10:42:22+00:00",
+  "created_utc": "2026-12-04T11:43:31+00:00",
   "artifact": {
     "file": "model.joblib",
-    "sha256": "cd2d77fbed785c5495cb47662794076d36d1d8c228581b4aeee5fc45e745a68b",
-    "size_mb": 7.36
+    "sha256": "db08895fcacca9047ccd6d8ccfdfd3b8f1d7b4d9d920c72531534e9f0b808c32",
+    "size_mb": 5.02
+  },
+  "prediction_intervals": {
+    "file": "prediction_intervals.json",
+    "level": 0.8,
+    "bands": 10,
+    "sha256": "6d8015e3385b1e9a02b21d76201ff4adccb6755d62599a271ec1895d7b8fc65d",
+    "method": "empirical error quantiles per band of forecast size"
   },
   "task": "weekly sales regression per store-department, horizon 1-39 weeks",
   "training_data": {
@@ -39,7 +46,7 @@
     "colsample_bytree": 0.8,
     "random_state": 42,
     "verbose": -1,
-    "n_estimators": 1500,
+    "n_estimators": 1000,
     "categorical_features": [
       "Store",
       "Dept"
@@ -51,6 +58,7 @@
     "series_median",
     "series_std",
     "series_seen",
+    "series_trend",
     "Size",
     "Type_A",
     "Type_B",
@@ -90,20 +98,21 @@
     "CPI",
     "Unemployment"
   ],
-  "fallbacks": "unseen store-dept -> department average -> global average; missing year-ago sales handled natively by LightGBM",
+  "fallbacks": "unseen store-dept -> department average -> global average, trend 0; missing year-ago sales handled natively by LightGBM",
   "metrics": {
     "validation": {
-      "WMAE": 2062.6309061889137,
-      "MAE": 1939.232855036175,
-      "WAPE": 0.11277565647174848,
-      "Bias": -0.0003951767473603274
+      "WMAE": 2044.3258357505397,
+      "MAE": 1925.8905552957704,
+      "WAPE": 0.11199973799029365,
+      "Bias": -0.001435549654574018
     },
     "test": {
-      "WMAE": 1634.5674290999523,
-      "MAE": 1621.7736496433583,
-      "WAPE": 0.10236423517641995,
-      "Bias": -0.0259031326221589
-    }
+      "WMAE": 1631.86000950251,
+      "MAE": 1620.6900753385,
+      "WAPE": 0.10229584138114646,
+      "Bias": -0.025185028271300928
+    },
+    "test_interval_coverage": 0.8297401114302523
   },
   "library_versions": {
     "python": "3.12.7",

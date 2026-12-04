@@ -75,14 +75,27 @@ def test_holiday_flags_and_christmas_countdown():
 
 
 def test_series_encoder_fallbacks_and_train_only_fit():
-    X = pd.DataFrame({"Store": [1, 1, 2, 2], "Dept": [1, 1, 1, 1]})
+    X = pd.DataFrame({"Store": [1, 1, 2, 2], "Dept": [1, 1, 1, 1],
+                      "Date": pd.to_datetime(["2011-01-07", "2011-01-14"] * 2)})
     y = pd.Series([10.0, 20.0, 100.0, 300.0])
     enc = SeriesStatsEncoder().fit(X, y)
     assert enc.n_rows_fitted_ == 4
-    new = pd.DataFrame({"Store": [1, 3, 9], "Dept": [1, 1, 99]})
+    new = pd.DataFrame({"Store": [1, 3, 9], "Dept": [1, 1, 99],
+                        "Date": pd.to_datetime(["2012-01-06"] * 3)})
     out = enc.transform(new)
     assert out["series_mean"].tolist() == pytest.approx([15.0, 107.5, 107.5])
     assert out["series_seen"].tolist() == [1, 0, 0]  # unseen pair -> dept mean; unseen dept -> global
+    assert out["series_trend"].tolist() == [0.0, 0.0, 0.0]  # 2 weeks is too short for a trend; unseen -> 0
+
+
+def test_series_trend_measures_yearly_growth():
+    dates = pd.date_range("2011-01-07", periods=52, freq="7D")
+    X = pd.DataFrame({"Store": 1, "Dept": [1] * 52 + [2] * 52, "Date": list(dates) * 2})
+    growing = 1000 + 2.0 * np.arange(52)  # +2 USD per week around a mean of 1051 -> about +9.9% a year
+    y = pd.Series(np.concatenate([growing, np.full(52, 500.0)]))
+    trend = SeriesStatsEncoder().fit(X, y).transform(X.iloc[[0, 52]])["series_trend"].tolist()
+    assert trend[0] == pytest.approx(2.0 * 52 / growing.mean())
+    assert trend[1] == pytest.approx(0.0)
 
 
 def test_perturbation_check_detects_a_leaky_lag(monkeypatch):

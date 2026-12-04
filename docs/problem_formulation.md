@@ -10,9 +10,9 @@ This document records the Phase 1 decisions: what is being predicted, from what,
 | Prediction unit | One store-department pair in one week |
 | Target | `Weekly_Sales` in USD (can be negative because of returns) |
 | Forecast horizon | 1 to 39 weeks ahead of the last week with known sales |
-| Inputs | Store attributes, calendar and holiday flags, year-ago sales lags, per-series sales statistics (§2) |
+| Inputs | Store attributes, calendar and holiday flags, year-ago sales lags, per-series sales level and trend (§2) |
 | Primary metric | WMAE: mean absolute error with holiday weeks weighted 5× |
-| Supporting metrics | MAE, WAPE |
+| Supporting metrics | MAE, WAPE, bias; 80% prediction intervals checked by coverage |
 | Split | Time-based cutoffs, no shuffling: train / validation / test, plus an unlabelled scoring file |
 | Serving paradigm | Batch scoring of a whole planning file at once |
 
@@ -39,7 +39,7 @@ where the input vector $\mathbf{x}_{s,d,T+h}$ may only contain information avail
 | Identifiers and store attributes | Store, Dept, store Type (A/B/C), Size | Yes: static |
 | Calendar | week of year, month, year, holiday flags, weeks to Christmas | Yes: known in advance |
 | Lagged sales | $y_{s,d,T+h-k}$ for $k \in \{51, 52, 53\}$, and their mean | Yes, because $k \ge 51 > H = 39$ |
-| Series statistics | mean, median and std of the pair's sales in the training split | Yes: learned from the past only |
+| Series statistics | mean, median, std and linear trend of the pair's sales in the training split | Yes: learned from the past only |
 | External store-week covariates (evaluated, not used) | Temperature, Fuel_Price, CPI, Unemployment | No: the dataset supplies their actual future values, which would not be known at a real forecast origin; excluded after the step 3 ablation (§6) |
 
 **One model for every horizon.** None of these inputs depends on how far ahead the forecast is: calendar and store attributes are fixed, and every sales lag looks back at least 51 weeks, which is beyond the longest horizon. A single global model therefore serves every horizon from 1 to 39 weeks without retraining or recursive forecasting. This is also why a model chosen on the 13-week validation window remains valid for the 39-week test window: the features are built the same way at every horizon.
@@ -51,6 +51,8 @@ $$\text{WMAE} = \frac{\sum_i w_i \, |y_i - \hat{y}_i|}{\sum_i w_i}, \qquad w_i =
 **Supporting metrics:** MAE (the same error in plain dollars) and WAPE, which expresses the error as a share of total sales and so is comparable across stores of different size:
 
 $$\text{WAPE} = \frac{\sum_i |y_i - \hat{y}_i|}{\sum_i |y_i|}$$
+
+**Uncertainty:** alongside each point forecast the system returns an 80% prediction interval $[\hat{y}^{\text{low}}, \hat{y}^{\text{high}}]$, built from past forecast errors so that about 80% of actual sales should fall inside it. Its quality is measured by **coverage**, the share of actuals that do fall inside (target 80%), and by its average width in dollars.
 
 ### Feature justification
 
@@ -65,7 +67,8 @@ $$\text{WAPE} = \frac{\sum_i |y_i - \hat{y}_i|}{\sum_i |y_i|}$$
 | `sales_lag_51`, `sales_lag_52`, `sales_lag_53` and their mean | "Same week last year" is the strongest single predictor of retail sales; the neighbouring weeks absorb holidays that shift by a few days between years |
 | `has_lag_52` | Tells the model when the year-ago value is missing (series younger than a year) so it can rely on other inputs |
 | `series_mean`, `series_median`, `series_std` | Each series' typical level and volatility, learned from the training split; the fallback signal for short or new series |
-| `Temperature`, `Fuel_Price`, `CPI`, `Unemployment` (not used) | Plausible drivers of footfall and spending, so they were tested; the ablation showed no measurable benefit and their future values would not be known in production, so the final model excludes them (§6) |
+| `series_trend` | Each series' yearly growth or decline (slope of a straight line through its training sales, relative to its level); year-ago lags alone cannot show whether a department is growing |
+| `Temperature`, `Fuel_Price`, `CPI`, `Unemployment` (not used) | Plausible drivers of footfall and spending, so they were tested; the ablation showed no benefit and their future values would not be known in production, so the final model excludes them (§6) |
 
 ## 3. Serving paradigm
 
@@ -119,6 +122,7 @@ Why this split:
 * **Time order is preserved.** A random split would put next week's sales in training while asking the model to predict this week's, so it would learn from the future and report optimistic errors that cannot be repeated in production (look-ahead bias). Every validation and test week comes strictly after every training week.
 * **Validation contains the hardest weeks.** Thanksgiving and Christmas 2011 fall in validation, so model choices are tuned against the highest-stakes, 5×-weighted weeks.
 * **The test window mirrors production.** It is 39 weeks long, the same horizon as the real scoring file, and it includes two holiday weeks, so the test error estimates what a 39-week forecast in production would achieve.
+* **A rolling-origin backtest checks stability.** One test window could be lucky, so `src/backtest.py` repeats the forecast from four origins (expanding window, 13 weeks each, no shuffling) and confirms the model's advantage over the baseline at every one (`reports/backtest.md`).
 * **Stratification does not apply.** This is a regression on a time series; stratified sampling is for cross-sectional classification and would break the time order.
 
 ## 6. Leakage safeguards
@@ -130,4 +134,4 @@ The pipeline enforces four rules. They are verified by 12 executable checks that
 3. **Cleaning is causal.** The pipeline itself computes no statistics: markdowns become 0 plus a flag, and CPI/Unemployment are forward-filled per store. The audit re-runs the cleaning with all post-cutoff rows removed and confirms that earlier values do not change.
 4. **No feature whose availability differs between training and serving.** MarkDown1–5 (and their total and flag) are constant in the training split because no markdowns were recorded before Nov 2011, but they are non-zero at inference. A model cannot learn their effect, and including them would create a guaranteed training-serving mismatch, so they are excluded and kept only for monitoring. The same applies to the CPI/Unemployment imputation flags.
 
-**Future external covariates: identified, measured, removed.** `features.csv` supplies the *actual* Temperature, Fuel_Price, CPI and Unemployment for future weeks, which a real forecast origin would not have. Rather than accept this as a hidden advantage, step 3 measured it: on validation, adding these columns changes WMAE by about 0.1% (`reports/model_report.md`). The production model therefore excludes them (`USE_EXTERNAL_COVARIATES = False` in `src/config.py`), and audit check 12 verifies that none of them reaches the model.
+**Future external covariates: identified, measured, removed.** `features.csv` supplies the *actual* Temperature, Fuel_Price, CPI and Unemployment for future weeks, which a real forecast origin would not have. Rather than accept this as a hidden advantage, step 3 measured it: on validation, adding these columns does not improve WMAE (`reports/model_report.md`). The production model therefore excludes them (`USE_EXTERNAL_COVARIATES = False` in `src/config.py`), and audit check 12 verifies that none of them reaches the model.

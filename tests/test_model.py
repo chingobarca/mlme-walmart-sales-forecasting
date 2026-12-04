@@ -4,6 +4,7 @@ import pandas as pd
 import pytest
 
 from src.config import SALES_LAGS_WEEKS, TARGET
+from src.intervals import IntervalCalibrator, coverage
 from src.metrics import bias, evaluate, mae, wape, wmae
 from src.train import baseline_predictions, build_model, fit, predict
 
@@ -56,3 +57,17 @@ def test_seasonal_naive_falls_back_to_series_mean():
     series_mean = df[(df.Store == 1) & (df.Dept == 1)][TARGET].mean()
     assert preds[0] == pytest.approx(series_mean)
     assert preds[1] == pytest.approx(eval_df["sales_lag_52"].iloc[1])
+
+
+def test_intervals_reach_target_coverage_and_scale_with_forecast_size():
+    rng = np.random.default_rng(1)
+    pred = rng.uniform(100, 10000, 20000)
+    actual = pred + rng.normal(0, 0.1 * pred)  # errors grow with the forecast
+    cal = IntervalCalibrator(level=0.8, n_bins=10).fit(pred[:10000], actual[:10000])
+    lower, upper = cal.predict(pred[10000:])
+    assert coverage(actual[10000:], lower, upper) == pytest.approx(0.8, abs=0.02)
+    lo, hi = cal.predict(np.array([200.0, 9000.0]))
+    width = hi - lo
+    assert 0 < width[0] < width[1]  # a large forecast gets a wider range than a small one
+    restored = IntervalCalibrator.from_dict(cal.to_dict())  # JSON round trip used by the artifact
+    assert np.allclose(restored.predict(pred[:5])[0], cal.predict(pred[:5])[0], atol=0.01)

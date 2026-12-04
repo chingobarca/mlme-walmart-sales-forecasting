@@ -8,11 +8,11 @@ Model refitted on train + validation with the settings chosen on validation, the
 
 | Model | WMAE | MAE | WAPE | Bias |
 |---|---|---|---|---|
-| **LightGBM (holiday-weighted)** | 1,635 | 1,622 | 10.24% | -2.59% |
+| **LightGBM (holiday-weighted)** | 1,632 | 1,621 | 10.23% | -2.52% |
 | Seasonal naive (same week last year) | 1,813 | 1,813 | 11.44% | -2.31% |
 | Series mean (store-department average) | 2,633 | 2,584 | 16.31% | +0.54% |
 
-LightGBM lowers the business-weighted error (WMAE) by **9.8%** against the strongest baseline. Over the test window its total absolute forecast error is $187.5M versus $209.5M for the seasonal naive baseline, and in the two holiday weeks $10.12M versus $10.82M.
+LightGBM lowers the business-weighted error (WMAE) by **10.0%** against the strongest baseline. Over the test window its total absolute forecast error is $187.3M versus $209.5M for the seasonal naive baseline, and in the two holiday weeks $10.06M versus $10.82M.
 
 WMAE and MAE are in USD per store-department-week. WAPE is total absolute error divided by total sales. Bias is mean (forecast − actual) as a share of mean sales: positive means over-forecasting.
 
@@ -20,47 +20,65 @@ WMAE and MAE are in USD per store-department-week. WAPE is total absolute error 
 
 | Variant | WMAE | MAE | WAPE | Bias |
 |---|---|---|---|---|
-| LightGBM | 2,063 | 1,939 | 11.28% | -0.04% |
+| LightGBM | 2,044 | 1,926 | 11.20% | -0.14% |
 | Seasonal naive (same week last year) | 2,246 | 2,074 | 12.06% | -1.65% |
 | Series mean (store-department average) | 4,979 | 4,300 | 25.01% | -8.98% |
-| LightGBM without holiday weighting | 2,078 | 1,937 | 11.26% | +0.57% |
-| LightGBM with external covariates | 2,058 | 1,939 | 11.28% | +0.29% |
+| LightGBM without holiday weighting | 2,097 | 1,920 | 11.17% | +0.13% |
+| LightGBM without trend feature | 2,063 | 1,939 | 11.28% | -0.04% |
+| LightGBM with external covariates | 2,060 | 1,937 | 11.27% | -0.24% |
 
-* **Number of trees:** 1500 (lowest validation WMAE among 500, 1000, 1500, 2000, 2500, 3000).
-* **Holiday weighting:** training with holiday weeks weighted ×5 changes validation WMAE from 2,078 (unweighted) to 2,063. This is the regression counterpart of a class-weighted loss: the rare, high-cost weeks get proportionally more influence on the fitted trees.
-* **External covariates:** LightGBM with external covariates gives WMAE 2,058 versus 2,063 for the chosen model (without them). The difference is negligible, so the production model leaves them out and does not depend on future weather or economic values.
+* **Number of trees:** 1000 (lowest validation WMAE among 500, 1000, 1500, 2000, 2500, 3000).
+* **Holiday weighting:** training with holiday weeks weighted ×5 changes validation WMAE from 2,097 (unweighted) to 2,044. This is the regression counterpart of a class-weighted loss: the rare, high-cost weeks get proportionally more influence on the fitted trees.
+* **Trend feature:** each series' yearly growth rate (`series_trend`, fitted on training data only) changes validation WMAE from 2,063 (without) to 2,044 (with). The year-ago lags carry most of the trend information; the explicit slope adds a small refinement and is kept because validation is where all model choices are made.
+* **External covariates:** LightGBM with external covariates gives WMAE 2,060 versus 2,044 for the chosen model (without them). They bring no improvement, so the production model leaves them out and does not depend on future weather or economic values.
 
 ## Test error by segment
 
 | Segment | Rows | Model WMAE | Naive WMAE | Model WAPE | Naive WAPE |
 |---|---|---|---|---|---|
-| Holiday weeks | 5,967 | 1,697 | 1,813 | 10.29% | 11.00% |
-| Normal weeks | 109,621 | 1,618 | 1,813 | 10.23% | 11.47% |
-| Store type A | 58,893 | 1,949 | 2,164 | 9.65% | 10.79% |
-| Store type B | 44,764 | 1,432 | 1,582 | 11.89% | 13.28% |
-| Store type C | 11,931 | 838 | 942 | 8.50% | 9.48% |
-| Has year-ago sales | 112,437 | 1,666 | 1,842 | 10.15% | 11.30% |
-| No year-ago sales | 3,151 | 523 | 797 | 196.66% | 339.90% |
+| Holiday weeks | 5,967 | 1,686 | 1,813 | 10.23% | 11.00% |
+| Normal weeks | 109,621 | 1,617 | 1,813 | 10.23% | 11.47% |
+| Store type A | 58,893 | 1,948 | 2,164 | 9.66% | 10.79% |
+| Store type B | 44,764 | 1,430 | 1,582 | 11.85% | 13.28% |
+| Store type C | 11,931 | 828 | 942 | 8.47% | 9.48% |
+| Has year-ago sales | 112,437 | 1,663 | 1,842 | 10.15% | 11.30% |
+| No year-ago sales | 3,151 | 520 | 797 | 196.56% | 339.90% |
+
+## Prediction intervals (80%)
+
+Each forecast gets a range: forecast + the 10% and 90% quantiles of past errors, calibrated separately for 10 bands of forecast size (`src/intervals.py`). The intervals below were calibrated on validation errors and checked on the untouched test window.
+
+| Check on test | Value |
+|---|---|
+| Coverage (target 80%) | 83.0% |
+| Coverage in holiday weeks | 81.3% |
+| Coverage in normal weeks | 83.1% |
+| Average interval width | $5,380 |
+| Coverage range across forecast-size deciles | 79% – 89% |
+
+Why bands: a single error range for all series gives similar overall coverage (82.2%) but is wrong at both ends: 100% coverage for the smallest tenth of forecasts and only 35% for the largest tenth. Coverage above the target is expected here, because validation contains the volatile Thanksgiving–Christmas weeks and so produces slightly wide ranges.
+
+The production calibration (`artifacts/prediction_intervals.json`) is refitted on the test-window errors, which come from a model forecasting 39 weeks beyond its training data, exactly like the production scoring run.
 
 ## Most important features (production model, share of split gain)
 
 | Feature | Share |
 |---|---|
-| series_mean | 62.9% |
-| series_median | 13.3% |
-| sales_lag_52 | 5.0% |
-| sales_lag_52_3wk_mean | 4.9% |
-| series_std | 3.5% |
-| Dept | 2.7% |
-| is_thanksgiving | 2.5% |
-| week_of_year | 2.1% |
+| series_mean | 56.2% |
+| series_median | 19.8% |
+| sales_lag_52_3wk_mean | 5.3% |
+| sales_lag_52 | 4.8% |
+| series_std | 3.4% |
+| Dept | 2.6% |
+| is_thanksgiving | 2.0% |
+| week_of_year | 2.0% |
 
 ## Known limitations
 
 * **Moving holidays that the dataset does not flag.** Easter moved from 24 Apr 2011 to 8 Apr 2012, so the year-ago lags point at the wrong week; the early-April 2012 peak is visibly under-forecast (see `reports/figures/test_forecast_vs_actual.png`). An Easter flag would be the next feature to add.
-* **Slight under-forecasting on test** (bias -2.59%). The model is trained up to Jan 2012 and does not extrapolate year-on-year growth; the seasonal naive baseline shows the same pattern (-2.31%). Monitoring of bias is part of the monitoring plan.
+* **Slight under-forecasting on test** (bias -2.52%). The model is trained up to Jan 2012 and does not extrapolate year-on-year growth; the seasonal naive baseline shows the same pattern (-2.31%). Monitoring of bias is part of the monitoring plan.
 * **Short or new series** (no year-ago sales) have high relative error, although the absolute error is small because these series sell little; they rely on department-level fallbacks.
 
 ## Saved artifact
 
-`artifacts/model.joblib` (7.36 MB, sha256 `cd2d77fbed785c54…`): the fitted preprocessing and the LightGBM model in one scikit-learn pipeline, refitted on all labelled data (2010-02-05 to 2012-10-26, 421,570 rows). Lineage, parameters, features and metrics are in `artifacts/model_metadata.json`.
+`artifacts/model.joblib` (5.02 MB, sha256 `db08895fcacca904…`): the fitted preprocessing and the LightGBM model in one scikit-learn pipeline, refitted on all labelled data (2010-02-05 to 2012-10-26, 421,570 rows). The interval calibration is in `artifacts/prediction_intervals.json`, and lineage, parameters, features and metrics are in `artifacts/model_metadata.json`.

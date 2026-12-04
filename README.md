@@ -14,7 +14,7 @@ Forecast weekly sales for each Walmart store-department pair, using a strict tim
 |---|---|---|
 | 1 | Project setup: structure, pinned environment, data check | Done |
 | 2 | Problem formulation, data pipeline, time-based split, leakage audit | Done |
-| 3 | Baselines, LightGBM model, evaluation, saved artifacts | Done |
+| 3 | Baselines, LightGBM model, prediction intervals, rolling backtest, saved artifacts | Done |
 | 4 | Batch scoring CLI with input validation and logging | Planned |
 | 5 | Throughput benchmark, edge-case tests, fallback logic | Planned |
 | 6 | Monitoring blueprint: drift, system metrics, retraining triggers | Planned |
@@ -36,14 +36,17 @@ mlme-walmart-sales-forecasting/
 │   └── model_development.md     # baselines, model choice, metrics, evaluation protocol
 ├── artifacts/
 │   ├── model.joblib             # fitted preprocessing + LightGBM pipeline (one file)
+│   ├── prediction_intervals.json  # calibration for the 80% prediction intervals
 │   └── model_metadata.json      # version, training window, metrics, library versions, SHA-256
 ├── reports/
 │   ├── figures/         # charts used in the PDF report
 │   ├── data_profile.md  # data-quality facts (generated)
 │   ├── split_summary.csv  # rows, weeks and holidays per split (generated)
 │   ├── leakage_audit.md # executable leakage checks (generated)
-│   ├── model_report.md  # baselines vs model, ablations, segment errors (generated)
-│   └── metrics.json     # all evaluation numbers in machine-readable form (generated)
+│   ├── model_report.md  # baselines vs model, ablations, segments, intervals (generated)
+│   ├── metrics.json     # all evaluation numbers in machine-readable form (generated)
+│   ├── backtest.md      # rolling-origin backtest over four time origins (generated)
+│   └── backtest.json    # backtest numbers (generated)
 ├── src/
 │   ├── config.py        # paths, constants and split dates
 │   ├── check_data.py    # verifies the raw data files and schema
@@ -51,16 +54,18 @@ mlme-walmart-sales-forecasting/
 │   ├── preprocessing.py # fitted transformers (fit on training split only)
 │   ├── eda.py           # figures and data profile for the report
 │   ├── metrics.py       # WMAE, MAE, WAPE, bias
+│   ├── intervals.py     # 80% prediction intervals from past forecast errors
 │   ├── train.py         # baselines, model training, evaluation, artifact saving
+│   ├── backtest.py      # rolling-origin backtest (four expanding-window folds)
 │   └── serving/         # batch scoring entry point (step 4)
 └── tests/
     ├── test_data_pipeline.py    # pipeline and leakage tests (synthetic data, no download needed)
-    └── test_model.py            # metric, model and baseline tests (synthetic data)
+    └── test_model.py            # metric, model, baseline and interval tests (synthetic data)
 ```
 
 ## Setup
 
-Requires Python 3.10 or newer (developed and tested on Python 3.13).
+Requires Python 3.10 or newer (tested on Python 3.12 on Windows and Python 3.13 on Linux).
 
 ```bash
 # 1. Clone the repository
@@ -97,11 +102,12 @@ All files present and valid.
 ```bash
 python -m src.data_pipeline   # build features, split by time, run the leakage audit
 python -m src.eda             # figures and data profile for the report
-python -m src.train           # baselines, model, evaluation, saved artifacts (about 5 minutes)
+python -m src.train           # baselines, model, intervals, saved artifacts (about 6 minutes)
+python -m src.backtest        # rolling-origin backtest over four origins (about 2 minutes)
 pytest -q                     # unit tests
 ```
 
-Expected: the pipeline logs 12 `PASS` lines, training ends with `Test WMAE: model 1635 vs seasonal naive 1813`, and the tests report `10 passed`. The pipeline stops with an error if any leakage check fails. Resulting split:
+Expected: the pipeline logs 12 `PASS` lines, training ends with `Test WMAE: model 1632 vs seasonal naive 1813`, the backtest ends with `Model beats seasonal naive in 4 of 4 folds`, and the tests report `12 passed`. LightGBM uses parallel threads, so the last digit of some validation numbers can differ slightly between computers; the committed reports come from the run that produced the committed model. The pipeline stops with an error if any leakage check fails. Resulting split:
 
 | Split | Dates | Weeks | Rows | Holiday weeks |
 |---|---|---|---|---|
@@ -116,11 +122,15 @@ See `docs/problem_formulation.md` for the reasoning and `reports/leakage_audit.m
 
 | Model | WMAE | WAPE |
 |---|---|---|
-| **LightGBM (holiday-weighted)** | **1,635** | **10.24%** |
+| **LightGBM (holiday-weighted)** | **1,632** | **10.23%** |
 | Seasonal naive (same week last year) | 1,813 | 11.44% |
 | Series mean (store-department average) | 2,633 | 16.31% |
 
-LightGBM lowers the business-weighted error by 9.8% against the strongest baseline. Details, ablations and segment errors are in `reports/model_report.md`; design choices are explained in `docs/model_development.md`.
+* LightGBM lowers the business-weighted error by 10.0% against the strongest baseline.
+* Its 80% prediction intervals contain 83.0% of actual test sales.
+* A rolling-origin backtest over four time origins confirms the gain: the model beats the baseline in all four folds.
+
+Details, ablations, segment errors and interval checks are in `reports/model_report.md`, the backtest in `reports/backtest.md`, and the design choices in `docs/model_development.md`.
 
 ## Data
 
