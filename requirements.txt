@@ -1,4 +1,4 @@
-# Pinned dependencies (tested on Python 3.10–3.13, Windows / macOS / Linux)
+# Pinned dependencies (Python 3.10+; developed and tested on Python 3.13)
 # Core data + modelling
 numpy==2.1.3
 pandas==2.2.3
