@@ -92,7 +92,7 @@ python -m src.eda             # figures and data profile for the report
 pytest -q                     # unit tests
 ```
 
-The pipeline stops with an error if any leakage check fails. Results:
+Expected: the pipeline logs 11 `PASS` lines and 1 `WARN` (a disclosed limitation), and the tests report `7 passed`. The pipeline stops with an error if any leakage check fails. Resulting split:
 
 | Split | Dates | Weeks | Rows | Holiday weeks |
 |---|---|---|---|---|
