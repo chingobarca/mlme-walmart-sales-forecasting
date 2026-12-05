@@ -26,6 +26,7 @@ Forecast weekly sales for each Walmart store-department pair, using a strict tim
 mlme-walmart-sales-forecasting/
 ├── README.md            # this file: setup and run commands
 ├── requirements.txt     # pinned dependencies
+├── pytest.ini           # test settings (test folder, warning filter)
 ├── .gitignore           # keeps data, environments and caches out of Git
 ├── data/
 │   ├── README.md        # how to download the Kaggle data
@@ -203,6 +204,7 @@ Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/predict -ContentType "
 
 ```bash
 python -m src.serving.benchmark     # batch throughput and API latency (about 2 minutes)
+python -m src.serving.benchmark --report-only   # rebuild the report from the saved measurements
 python -m src.serving.robustness    # 26 edge cases against the real model (about 30 seconds)
 ```
 

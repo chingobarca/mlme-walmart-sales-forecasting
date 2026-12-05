@@ -2,6 +2,7 @@
 
 Run from the repository root (about 2 minutes):
     python -m src.serving.benchmark
+    python -m src.serving.benchmark --report-only   # rebuild the report from reports/benchmark.json
 
 What it measures (on the machine it runs on; hardware is recorded with the results)
     1. Batch throughput, in process: validation + features + model + intervals for
@@ -179,6 +180,36 @@ def plot_api(api: dict) -> None:
     plt.close(fig)
 
 
+def observations(res: dict) -> list[str]:
+    """Plain-language findings computed from this machine's measurements."""
+    batches, cli, api = res["batch_in_process"], res["batch_cli"], res["api"]
+    full, peak = batches[-1], max(batches, key=lambda b: b["rows_per_s"])
+    s = full["median_seconds"]
+    out = [f"* **Throughput by batch size:** from {batches[0]['rows_per_s']:,} rows/s at {batches[0]['rows']:,} rows to a "
+           f"peak of {peak['rows_per_s']:,} rows/s at {peak['rows']:,} rows. Small batches are dominated by a fixed "
+           "per-call cost, which larger batches spread over more rows.",
+           f"* **Where batch time goes:** for the full file, the model step takes {s['predict_s'] / s['total_s']:.0%} of "
+           f"in-process time; validation and feature building take "
+           f"{(s['validate_s'] + s['features_s']) / s['total_s']:.0%}, and attaching the intervals and flags the rest."]
+    m = cli["median_seconds"]
+    one_time = (m["wall_s"] - m["total"]) + m["load_artifacts"]
+    out.append(f"* **End to end:** one-time costs (Python start-up, loading and verifying the model and sales history) "
+               f"take {one_time:.1f} s of the {m['wall_s']:.1f} s wall time ({one_time / m['wall_s']:.0%}); reading, "
+               f"scoring and writing {cli['rows']:,} forecasts take the remaining {m['wall_s'] - one_time:.1f} s.")
+    widest = max(batches, key=lambda b: b["rows_per_s_range"][1] / b["rows_per_s_range"][0])
+    lo, hi = widest["rows_per_s_range"]
+    if hi / lo > 1.2:
+        out.append(f"* **Run-to-run variation:** the widest spread was at {widest['rows']:,} rows ({lo:,} – {hi:,} rows/s), "
+                   "typical of a laptop whose CPU speed changes with load and power settings; this is why medians "
+                   "are reported.")
+    one, many = api["cases"][0], api["cases"][-1]
+    out.append(f"* **API:** p95 latency is {one['p95_ms']:.0f} ms for {one['records_per_request']} record and "
+               f"{many['p95_ms']:.0f} ms for {many['records_per_request']} records: the cost is mostly fixed per request "
+               "(validation, features, preprocessing, HTTP handling), so the batch path remains the efficient way to "
+               "score large volumes.")
+    return out
+
+
 def write_report(res: dict) -> None:
     hw, cli, api = res["hardware"], res["batch_cli"], res["api"]
     lines = ["# Performance benchmark", "",
@@ -195,8 +226,8 @@ def write_report(res: dict) -> None:
         lines.append(f"| {b['rows']:,} | **{b['rows_per_s']:,}** | {lo:,} – {hi:,} | {s['total_s']:.3f} | "
                      f"{s['validate_s']:.3f} | {s['features_s']:.3f} | {s['predict_s']:.3f} | "
                      f"{s['predict_s'] / s['total_s']:.0%} |")
-    lines += ["", "Model = fitted preprocessing plus the 1,000-tree LightGBM model. Small batches carry a fixed "
-              "overhead (a few hundredths of a second), so throughput rises with batch size."]
+    lines += ["", "Model = fitted preprocessing plus the LightGBM trees. Validate and Features are the data-contract "
+              "checks and the feature building that run before the model."]
     m = cli["median_seconds"]
     lines += ["", f"End to end, as a scheduler would run it (separate process, full {cli['rows']:,}-row file, "
               f"median of {REPEATS_CLI} runs):", "",
@@ -218,23 +249,23 @@ def write_report(res: dict) -> None:
     for c in api["cases"]:
         lines.append(f"| {c['records_per_request']} | {c['requests']} | {c['p50_ms']:.1f} | {c['p95_ms']:.1f} | "
                      f"{c['p99_ms']:.1f} | {c['max_ms']:.1f} |")
-    lines += ["", "Figure: `reports/figures/benchmark_api_latency.png`.", "",
-              "## Notes", "",
-              "* Numbers depend on the machine; they are measured, not estimated, and the hardware is recorded above.",
-              "* Most batch time is spent in the model; LightGBM already uses all CPU cores, so larger machines "
-              "scale throughput roughly with core count. Feature building is vectorised (one merge per lag) and "
-              "searches only the 41 weeks of history that year-ago lags can need.",
-              "* An earlier version searched the full 143-week history for every request; profiling showed this "
-              "took close to 90% of single-record scoring time, and restricting the search cut API latency about threefold "
-              "with identical features (verified by a test).",
-              "* API latency is dominated by a fixed per-request cost (validation, features, preprocessing and HTTP "
-              "handling, each a few milliseconds), so "
-              "requests of 100 records cost little more than requests of 1 record; batch scoring remains the "
-              "efficient path for large volumes.", ""]
+    lines += ["", "Figure: `reports/figures/benchmark_api_latency.png`.", "", "## What the numbers show", ""]
+    lines += observations(res)
+    lines += ["* An earlier version searched the full 143-week sales history for every request; profiling showed "
+              "this took close to 90% of single-record scoring time. The service now searches only the 41 weeks "
+              "that year-ago lags can need, which cut API latency about threefold with identical features "
+              "(verified by a test).",
+              "* Numbers depend on the machine; they are measured, not estimated, and the hardware is recorded above.", ""]
     (REPORT_DIR / "benchmark.md").write_text("\n".join(lines), encoding="utf-8")
 
 
 def run() -> None:
+    if "--report-only" in sys.argv:  # rebuild the report and figure from the saved measurements
+        results = json.loads((REPORT_DIR / "benchmark.json").read_text(encoding="utf-8"))
+        plot_api(results["api"])
+        write_report(results)
+        print("Rebuilt reports/benchmark.md and the latency figure from reports/benchmark.json")
+        return
     t0 = time.time()
     print("Loading service...", flush=True)
     service = ForecastService.load()

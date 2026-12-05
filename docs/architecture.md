@@ -88,7 +88,7 @@ Every batch run gets a short run ID that appears on every log line (console and 
 
 Measured by `python -m src.serving.benchmark` and `python -m src.serving.robustness`; results in `reports/benchmark.md` and `reports/robustness.md`.
 
-* **Throughput:** the model step takes about 90% of batch time from 10,000 rows upward, so the pipeline around it adds little overhead. Larger batches are more efficient because the fixed per-call cost is spread over more rows.
-* **Latency:** profiling showed that the year-ago lag lookup originally searched the full 143-week sales history for every request, close to 90% of single-record scoring time. The service now keeps only the 41 weeks a forecast can need and, for small requests, only the requested store-departments' history. The feature function is unchanged and a test confirms identical features; API latency fell about threefold.
+* **Throughput:** measured rows per second for batches of 1,000 to 115,064 rows, the time spent in each stage and an end-to-end run of the CLI are in `reports/benchmark.md`, with the hardware they were measured on. A full 39-week forecast for every store and department completes in seconds.
+* **Latency:** profiling showed that the year-ago lag lookup originally searched the full 143-week sales history for every request, close to 90% of single-record scoring time. The service now keeps only the 41 weeks a forecast can need and, for small requests, only the requested store-departments' history. The feature function is unchanged and a test confirms identical features; API latency fell about threefold (measured during development).
 * **Robustness:** 26 edge cases across missing values, unobserved categories, extreme outliers, malformed inputs and system failures, each run against the real model through the user-facing path and checked against the expected behaviour.
 

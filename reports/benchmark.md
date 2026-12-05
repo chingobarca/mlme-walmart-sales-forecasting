@@ -15,7 +15,7 @@ In process: validation, features, model and intervals; median of 5 runs per size
 | 50,000 | **81,908** | 73,991 – 82,332 | 0.610 | 0.058 | 0.087 | 0.358 | 59% |
 | 115,064 | **61,851** | 58,539 – 96,917 | 1.860 | 0.206 | 0.210 | 1.123 | 60% |
 
-Model = fitted preprocessing plus the 1,000-tree LightGBM model. Small batches carry a fixed overhead (a few hundredths of a second), so throughput rises with batch size.
+Model = fitted preprocessing plus the LightGBM trees. Validate and Features are the data-contract checks and the feature building that run before the model.
 
 End to end, as a scheduler would run it (separate process, full 115,064-row file, median of 3 runs):
 
@@ -42,9 +42,12 @@ Real uvicorn server on localhost, sequential requests after 10 warm-up requests.
 
 Figure: `reports/figures/benchmark_api_latency.png`.
 
-## Notes
+## What the numbers show
 
+* **Throughput by batch size:** from 9,514 rows/s at 1,000 rows to a peak of 81,908 rows/s at 50,000 rows. Small batches are dominated by a fixed per-call cost, which larger batches spread over more rows.
+* **Where batch time goes:** for the full file, the model step takes 60% of in-process time; validation and feature building take 22%, and attaching the intervals and flags the rest.
+* **End to end:** one-time costs (Python start-up, loading and verifying the model and sales history) take 2.7 s of the 5.0 s wall time (55%); reading, scoring and writing 115,064 forecasts take the remaining 2.2 s.
+* **Run-to-run variation:** the widest spread was at 115,064 rows (58,539 – 96,917 rows/s), typical of a laptop whose CPU speed changes with load and power settings; this is why medians are reported.
+* **API:** p95 latency is 84 ms for 1 record and 96 ms for 100 records: the cost is mostly fixed per request (validation, features, preprocessing, HTTP handling), so the batch path remains the efficient way to score large volumes.
+* An earlier version searched the full 143-week sales history for every request; profiling showed this took close to 90% of single-record scoring time. The service now searches only the 41 weeks that year-ago lags can need, which cut API latency about threefold with identical features (verified by a test).
 * Numbers depend on the machine; they are measured, not estimated, and the hardware is recorded above.
-* Most batch time is spent in the model; LightGBM already uses all CPU cores, so larger machines scale throughput roughly with core count. Feature building is vectorised (one merge per lag) and searches only the 41 weeks of history that year-ago lags can need.
-* An earlier version searched the full 143-week history for every request; profiling showed this took close to 90% of single-record scoring time, and restricting the search cut API latency about threefold with identical features (verified by a test).
-* API latency is dominated by a fixed per-request cost (validation, features, preprocessing and HTTP handling, each a few milliseconds), so requests of 100 records cost little more than requests of 1 record; batch scoring remains the efficient path for large volumes.
