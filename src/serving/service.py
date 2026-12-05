@@ -63,6 +63,7 @@ class ForecastService:
     intervals: IntervalCalibrator | None = None
     metadata: dict = field(default_factory=dict)
     load_seconds: float = 0.0
+    predict_params: dict = field(default_factory=dict)  # e.g. {"num_threads": 1} in the API
 
     # ------------------------------------------------------------------ loading
     @classmethod
@@ -183,7 +184,7 @@ class ForecastService:
             for start in range(0, len(feats), CHUNK_ROWS):
                 chunk = slice(start, start + CHUNK_ROWS)
                 try:
-                    pred[chunk] = self.model.predict(feats.iloc[chunk])
+                    pred[chunk] = self.model.predict(feats.iloc[chunk], **self.predict_params)
                 except Exception:
                     log.exception("Model failed on rows %d-%d; using the fallback for this chunk",
                                   start, min(start + CHUNK_ROWS, len(feats)) - 1)

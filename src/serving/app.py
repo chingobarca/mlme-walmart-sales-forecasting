@@ -37,7 +37,11 @@ STATE: dict = {}
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     try:  # load once at startup; keep serving the fallback if the model itself is broken
-        STATE["service"] = ForecastService.load(allow_degraded=True)
+        service = ForecastService.load(allow_degraded=True)
+        # Requests are small: one CPU thread per prediction avoids thread start-up cost and lets
+        # several server processes (uvicorn --workers N) share the cores without oversubscribing them.
+        service.predict_params = {"num_threads": 1}
+        STATE["service"] = service
     except Exception:
         log.exception("Startup failed: /predict will return 503")
     yield

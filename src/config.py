@@ -100,3 +100,31 @@ INTERVAL_BINS = 10
 # forecasting the 13 weeks after its origin. The first fold is the validation window.
 BACKTEST_ORIGINS = [pd.Timestamp(d) for d in ["2011-10-28", "2012-01-27", "2012-04-27", "2012-07-27"]]
 BACKTEST_WEEKS = 13
+
+# ---------------------------------------------------------------------------
+# Monitoring thresholds (docs/monitoring.md explains each choice)
+# ---------------------------------------------------------------------------
+MONITORING = {
+    # Data drift: each scoring file against the same weeks one year earlier
+    "psi": {"warn": 0.10, "alert": 0.25},          # Population Stability Index, industry convention
+    "ks": {"warn": 0.10, "alert": 0.20},           # KS statistic D (not the p-value: with 100k rows
+                                                   # every tiny difference is "significant")
+    "out_of_range_share": {"warn": 0.01, "alert": 0.05},  # values beyond the reference min-max: catches
+                                                   # scale errors that PSI misses (all land in one bin)
+    "new_series_share": {"warn": 0.02, "alert": 0.05},
+    # Data quality of incoming sales history
+    "spike_vs_previous_max": {"warn": 5, "alert": 10},  # a week above k x the series' previous maximum
+    "weekly_total_yoy_change": {"warn": 0.20, "alert": 0.50},
+    "series_reporting_drop": {"warn": 0.02, "alert": 0.10},
+    # Model performance once actual sales arrive (rolling window, in weeks)
+    "rolling_weeks": 4,
+    "skill_ratio": {"warn": 0.95, "alert": 1.00},  # model WMAE / seasonal-naive WMAE on the same weeks
+    "abs_bias": {"warn": 0.05, "alert": 0.10},
+    "coverage": {"low": 0.70, "high": 0.90},       # 80% intervals should contain 70-90% of actuals
+    # System health of a batch run
+    "rejected_share": {"warn": 0.01, "alert": 0.05},
+    "fallback_share": {"warn": 0.0, "alert": 0.01},
+    "throughput_vs_benchmark": {"warn": 0.50},     # below half the benchmarked rows/s
+    "wall_time_s": {"warn": 300, "alert": 1800},
+}
+

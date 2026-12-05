@@ -12,12 +12,17 @@ What it measures (on the machine it runs on; hardware is recorded with the resul
        loading, reading, scoring, writing), repeated on the full file.
     3. API latency: a real uvicorn server on localhost; after warm-up, repeated
        sequential POST /predict requests of 1 and 100 records; p50, p95, p99.
+    4. API under load: 1, 4 and 16 concurrent clients sending 1-record requests to
+       one server process, then 4 and 16 clients to several processes (uvicorn
+       --workers, up to 4); latency percentiles and requests per second.
 
 Outputs
-    reports/benchmark.json, reports/benchmark.md, reports/figures/benchmark_api_latency.png
+    reports/benchmark.json, reports/benchmark.md,
+    reports/figures/benchmark_api_latency.png, reports/figures/benchmark_api_load.png
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import platform
@@ -26,6 +31,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import httpx
@@ -46,6 +52,12 @@ REPEATS_CLI = 3
 API_PORT = 8765
 API_CASES = [(1, 300), (100, 100)]  # (records per request, number of timed requests)
 API_WARMUP = 10
+LOAD_CONCURRENCY = [1, 4, 16]  # simultaneous clients
+LOAD_REQUESTS = 200            # timed requests per concurrency level
+# Server processes for the scaled load test: at most half the logical CPUs (the other half runs the
+# load-generating clients), up to 4. With fewer than 4 CPUs the test is skipped: servers and clients
+# would starve each other, and uvicorn restarts a worker that cannot answer its 5-second health ping.
+API_WORKERS = min(4, (os.cpu_count() or 1) // 2)
 
 
 def hardware() -> dict:
@@ -109,29 +121,54 @@ def bench_cli(tmp: Path) -> dict:
 
 
 # ------------------------------------------------------------------------- API
-def bench_api(raw: pd.DataFrame, tmp: Path) -> dict:
-    log = open(tmp / "uvicorn.log", "w")
-    server = subprocess.Popen([sys.executable, "-m", "uvicorn", "src.serving.app:app", "--port", str(API_PORT),
-                               "--log-level", "warning"], cwd=ROOT, stdout=log, stderr=subprocess.STDOUT)
-    base = f"http://127.0.0.1:{API_PORT}"
-    try:
-        with httpx.Client(base_url=base, timeout=30) as client:
+@contextlib.contextmanager
+def api_server(workers: int, port: int, log_path: Path):
+    """Start uvicorn in a separate process, wait until /health answers, and always stop it."""
+    cmd = [sys.executable, "-m", "uvicorn", "src.serving.app:app", "--port", str(port), "--log-level", "warning"]
+    if workers > 1:  # info level shows worker restarts; access logs off to keep the file small
+        cmd = cmd[:-1] + ["info", "--no-access-log", "--workers", str(workers)]
+    # Windows: run the server in its own hidden console. Stopping uvicorn workers sends Ctrl+Break, which on
+    # Windows reaches every program sharing the console (PowerShell would drop into its debugger and this
+    # script would be stopped); a separate console keeps it contained.
+    flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+    with open(log_path, "w") as log:
+        proc = subprocess.Popen(cmd, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, creationflags=flags)
+        base = f"http://127.0.0.1:{port}"
+        try:
             t0 = time.perf_counter()
-            while True:  # wait until the server has loaded the model
-                try:
-                    if client.get("/health").status_code == 200:
-                        break
-                except httpx.TransportError:
-                    pass
-                if time.perf_counter() - t0 > 120:
-                    raise RuntimeError(f"API did not start; see {tmp / 'uvicorn.log'}")
-                time.sleep(0.25)
-            startup_s = time.perf_counter() - t0
-            print(f"  API ready in {startup_s:.1f} s", flush=True)
+            with httpx.Client(base_url=base, timeout=10) as client:
+                while True:
+                    try:
+                        if client.get("/health").status_code == 200:
+                            break
+                    except httpx.TransportError:
+                        pass
+                    if proc.poll() is not None or time.perf_counter() - t0 > 120:
+                        raise RuntimeError(f"API did not start; see {log_path}")
+                    time.sleep(0.25)
+            startup = time.perf_counter() - t0
+            if workers > 1:
+                time.sleep(2 + workers)  # the other worker processes finish loading the model
+            yield base, startup
+        finally:
+            if os.name == "nt":  # stop the server and all its worker processes
+                subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True)
+            else:
+                proc.terminate()
+            try:
+                proc.wait(timeout=20)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=10)
 
-            results = {"startup_s": round(startup_s, 2), "cases": []}
-            rng = np.random.default_rng(0)
-            records = raw[["Store", "Dept", "Date"]].to_dict("records")
+
+def bench_api(raw: pd.DataFrame, tmp: Path) -> dict:
+    rng = np.random.default_rng(0)
+    records = raw[["Store", "Dept", "Date"]].to_dict("records")
+    with api_server(1, API_PORT, tmp / "uvicorn.log") as (base, startup_s):
+        print(f"  API ready in {startup_s:.1f} s", flush=True)
+        results = {"startup_s": round(startup_s, 2), "cases": []}
+        with httpx.Client(base_url=base, timeout=30) as client:
             for size, n in API_CASES:
                 payloads = [{"records": [records[i] for i in rng.choice(len(records), size, replace=False)]}
                             for _ in range(API_WARMUP + n)]
@@ -148,18 +185,82 @@ def bench_api(raw: pd.DataFrame, tmp: Path) -> dict:
                 results["cases"].append({"records_per_request": size, **{k: round(v, 2) if isinstance(v, float) else v
                                                                          for k, v in stats.items()},
                                          "latencies_ms": [round(t, 2) for t in times]})
-                print(f"  API {size:>3} record{'s' if size > 1 else ' '} per request: p50 {stats['p50_ms']:.1f} ms, p95 {stats['p95_ms']:.1f} ms, "
-                      f"p99 {stats['p99_ms']:.1f} ms over {n} requests", flush=True)
-            health = [client.get("/health") for _ in range(50)]
-            assert all(h.status_code == 200 for h in health)
-    finally:
-        server.terminate()
+                print(f"  API {size:>3} record{'s' if size > 1 else ' '} per request: p50 {stats['p50_ms']:.1f} ms, "
+                      f"p95 {stats['p95_ms']:.1f} ms, p99 {stats['p99_ms']:.1f} ms over {n} requests", flush=True)
+            assert all(client.get("/health").status_code == 200 for _ in range(50))
+        results["load"] = bench_load(base, records, LOAD_CONCURRENCY, workers=1)
+    if API_WORKERS > 1:  # optional stage: a failure here must not discard the measurements above
+        log_path = tmp / "uvicorn_workers.log"
         try:
-            server.wait(timeout=15)
-        except subprocess.TimeoutExpired:
-            server.kill()
-        log.close()
+            with api_server(API_WORKERS, API_PORT + 1, log_path) as (base, _):
+                results["load"] += bench_load(base, records, LOAD_CONCURRENCY[1:], workers=API_WORKERS)
+        except Exception as exc:
+            tail = " | ".join(log_path.read_text(errors="replace").strip().splitlines()[-3:]) if log_path.exists() else ""
+            results["load_multi_process_note"] = f"failed: {exc!r}; server log: {tail}"
+            print(f"  WARNING: multi-process load test failed: {exc!r}\n  server log: {tail}", flush=True)
+    else:
+        results["load_multi_process_note"] = (f"skipped: needs at least 4 logical CPUs (this machine has "
+                                              f"{os.cpu_count()})")
+        print(f"  Multi-process load test {results['load_multi_process_note']}", flush=True)
     return results
+
+
+def bench_load(base: str, records: list[dict], levels: list[int], workers: int) -> list[dict]:
+    """Concurrent clients, each with its own connection, sending 1-record requests."""
+    rng = np.random.default_rng(1)
+    out = []
+    for clients in levels:
+        payloads = [{"records": [records[i]]} for i in rng.choice(len(records), LOAD_REQUESTS, replace=False)]
+        chunks = [payloads[i::clients] for i in range(clients)]
+
+        def worker(chunk):
+            times = []
+            with httpx.Client(base_url=base, timeout=60) as c:
+                c.post("/predict", json=chunk[0])  # warm this connection
+                for p in chunk:
+                    t = time.perf_counter()
+                    r = c.post("/predict", json=p)
+                    times.append((time.perf_counter() - t) * 1000)
+                    if r.status_code != 200:
+                        raise RuntimeError(f"/predict returned {r.status_code} under load: {r.text[:200]}")
+            return times
+
+        t0 = time.perf_counter()
+        with ThreadPoolExecutor(max_workers=clients) as pool:
+            times = [t for chunk_times in pool.map(worker, chunks) for t in chunk_times]
+        wall = time.perf_counter() - t0
+        stats = percentiles(times)
+        out.append({"server_processes": workers, "concurrent_clients": clients, "requests": len(times),
+                    "requests_per_s": round(len(times) / wall, 1),
+                    **{k: round(v, 2) for k, v in stats.items() if k != "requests"}})
+        print(f"  API load, {workers} server process{'es' if workers > 1 else ''}, {clients:>2} concurrent clients: "
+              f"{out[-1]['requests_per_s']:.1f} requests/s, p50 {stats['p50_ms']:.1f} ms, "
+              f"p95 {stats['p95_ms']:.1f} ms, p99 {stats['p99_ms']:.1f} ms", flush=True)
+    return out
+
+
+def plot_load(load: list[dict]) -> None:
+    fig, axes = plt.subplots(1, 2, figsize=(10, 3.4))
+    for procs, color in zip(sorted({l["server_processes"] for l in load}), ["#2b8cbe", "#d95f0e"]):
+        rows = [l for l in load if l["server_processes"] == procs]
+        label = f"{procs} server process{'es' if procs > 1 else ''}"
+        clients = [l["concurrent_clients"] for l in rows]
+        axes[0].plot(clients, [l["requests_per_s"] for l in rows], "-o", color=color, label=label)
+        axes[1].plot(clients, [l["p95_ms"] for l in rows], "-o", color=color, label=label)
+    for ax, ylabel, title in [(axes[0], "Requests per second", "Capacity"),
+                              (axes[1], "p95 latency (ms)", "p95 latency")]:
+        ax.set_xscale("log", base=2)
+        ticks = sorted({l["concurrent_clients"] for l in load})
+        ax.set_xticks(ticks, [str(c) for c in ticks])
+        ax.set_xlabel("Concurrent clients")
+        ax.set_ylabel(ylabel)
+        ax.set_title(title, fontsize=10)
+        ax.set_ylim(bottom=0)
+    axes[0].legend(frameon=False, fontsize=8)
+    fig.suptitle("POST /predict under concurrent load (1 record per request)", fontsize=11)
+    fig.tight_layout()
+    fig.savefig(FIGURE_DIR / "benchmark_api_load.png", dpi=160)
+    plt.close(fig)
 
 
 # ---------------------------------------------------------------------- report
@@ -200,8 +301,25 @@ def observations(res: dict) -> list[str]:
     lo, hi = widest["rows_per_s_range"]
     if hi / lo > 1.2:
         out.append(f"* **Run-to-run variation:** the widest spread was at {widest['rows']:,} rows ({lo:,} – {hi:,} rows/s), "
-                   "typical of a laptop whose CPU speed changes with load and power settings; this is why medians "
-                   "are reported.")
+                   "typical when CPU speed and background load vary between runs (for example on a laptop); this is "
+                   "why medians are reported.")
+    if api.get("load"):
+        single = [l for l in api["load"] if l.get("server_processes", 1) == 1]
+        multi = [l for l in api["load"] if l.get("server_processes", 1) > 1]
+        first, busiest = single[0], single[-1]
+        out.append(f"* **Under load, one server process:** with {busiest['concurrent_clients']} concurrent clients "
+                   f"capacity is {busiest['requests_per_s']:.0f} requests/s (vs {first['requests_per_s']:.0f} with one "
+                   f"client) and p95 latency rises from {first['p95_ms']:.0f} to {busiest['p95_ms']:.0f} ms. Each request "
+                   "needs a fixed slice of CPU time in Python, and one process handles one at a time, so extra "
+                   "clients mostly queue.")
+        if multi:
+            m = [l for l in multi if l["concurrent_clients"] == busiest["concurrent_clients"]][0]
+            out.append(f"* **Scaling out:** with {m['server_processes']} server processes and "
+                       f"{m['concurrent_clients']} clients, capacity is {m['requests_per_s']:.0f} requests/s "
+                       f"({m['requests_per_s'] / busiest['requests_per_s']:.1f}x one process) and p95 latency "
+                       f"{m['p95_ms']:.0f} ms. Capacity grows by adding processes, up to the number of CPU cores; "
+                       "for bulk volumes the batch path remains the right tool. The load-generating clients run on "
+                       "the same machine and compete for its cores, so a dedicated server would do somewhat better.")
     one, many = api["cases"][0], api["cases"][-1]
     out.append(f"* **API:** p95 latency is {one['p95_ms']:.0f} ms for {one['records_per_request']} record and "
                f"{many['p95_ms']:.0f} ms for {many['records_per_request']} records: the cost is mostly fixed per request "
@@ -249,7 +367,19 @@ def write_report(res: dict) -> None:
     for c in api["cases"]:
         lines.append(f"| {c['records_per_request']} | {c['requests']} | {c['p50_ms']:.1f} | {c['p95_ms']:.1f} | "
                      f"{c['p99_ms']:.1f} | {c['max_ms']:.1f} |")
-    lines += ["", "Figure: `reports/figures/benchmark_api_latency.png`.", "", "## What the numbers show", ""]
+    lines += ["", "Figure: `reports/figures/benchmark_api_latency.png`."]
+    if api.get("load"):
+        lines += ["", "### Under concurrent load", "",
+                  f"Several clients send 1-record requests at the same time ({LOAD_REQUESTS} timed requests per level), "
+                  "first to one server process, then to several (`uvicorn --workers`).", "",
+                  "| Server processes | Concurrent clients | Requests per second | p50 (ms) | p95 (ms) | p99 (ms) |",
+                  "|---|---|---|---|---|---|"]
+        lines += [f"| {l.get('server_processes', 1)} | {l['concurrent_clients']} | {l['requests_per_s']:.1f} | "
+                  f"{l['p50_ms']:.1f} | {l['p95_ms']:.1f} | {l['p99_ms']:.1f} |" for l in api["load"]]
+        if api.get("load_multi_process_note"):
+            lines += ["", f"Multi-process test {api['load_multi_process_note']}."]
+        lines += ["", "Figure: `reports/figures/benchmark_api_load.png`."]
+    lines += ["", "## What the numbers show", ""]
     lines += observations(res)
     lines += ["* An earlier version searched the full 143-week sales history for every request; profiling showed "
               "this took close to 90% of single-record scoring time. The service now searches only the 41 weeks "
@@ -263,6 +393,8 @@ def run() -> None:
     if "--report-only" in sys.argv:  # rebuild the report and figure from the saved measurements
         results = json.loads((REPORT_DIR / "benchmark.json").read_text(encoding="utf-8"))
         plot_api(results["api"])
+        if results["api"].get("load"):
+            plot_load(results["api"]["load"])
         write_report(results)
         print("Rebuilt reports/benchmark.md and the latency figure from reports/benchmark.json")
         return
@@ -281,6 +413,7 @@ def run() -> None:
                "load_seconds": round(service.load_seconds, 3),
                "batch_in_process": in_process, "batch_cli": cli, "api": api}
     plot_api(api)
+    plot_load(api["load"])
     write_report(results)
     (REPORT_DIR / "benchmark.json").write_text(json.dumps(results, indent=2), encoding="utf-8")
     print(f"Done in {time.time() - t0:.0f} s. Full file: {in_process[-1]['rows_per_s']:,} rows/s in process, "

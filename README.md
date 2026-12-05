@@ -17,7 +17,7 @@ Forecast weekly sales for each Walmart store-department pair, using a strict tim
 | 3 | Baselines, LightGBM model, prediction intervals, rolling backtest, saved artifacts | Done |
 | 4 | Batch scoring CLI and REST API: validation, logging, error codes, fallback | Done |
 | 5 | Throughput and latency benchmark, robustness evaluation | Done |
-| 6 | Monitoring blueprint: drift, system metrics, retraining triggers | Planned |
+| 6 | Monitoring blueprint and checks: data quality, drift, performance, system health; API load test | Done |
 | 7 | Final report and repository polish | Planned |
 
 ## Repository layout
@@ -36,6 +36,7 @@ mlme-walmart-sales-forecasting/
 │   ├── problem_formulation.md   # objective, maths, split and leakage design
 │   ├── model_development.md     # baselines, model choice, metrics, evaluation protocol
 │   ├── architecture.md          # system diagram, data contract, status codes, fallback
+│   ├── monitoring.md            # monitoring blueprint: signals, thresholds, alerts, retraining
 │   └── figures/architecture.png # architecture diagram (source: architecture.dot)
 ├── artifacts/
 │   ├── model.joblib             # fitted preprocessing + LightGBM pipeline (one file)
@@ -53,7 +54,9 @@ mlme-walmart-sales-forecasting/
 │   ├── benchmark.md     # throughput and API latency percentiles (generated)
 │   ├── benchmark.json   # benchmark numbers, including every request latency (generated)
 │   ├── robustness.md    # 26 edge cases: expected vs observed behaviour (generated)
-│   └── robustness.json  # robustness results (generated)
+│   ├── robustness.json  # robustness results (generated)
+│   ├── monitoring.md    # monitoring checks on the real system and five simulated incidents (generated)
+│   └── monitoring.json  # monitoring results (generated)
 ├── src/
 │   ├── config.py        # paths, constants and split dates
 │   ├── check_data.py    # verifies the raw data files and schema
@@ -64,6 +67,9 @@ mlme-walmart-sales-forecasting/
 │   ├── intervals.py     # 80% prediction intervals from past forecast errors
 │   ├── train.py         # baselines, model training, evaluation, artifact saving
 │   ├── backtest.py      # rolling-origin backtest (four expanding-window folds)
+│   ├── monitoring/
+│   │   ├── checks.py         # PSI, KS, range, data-quality, performance and run-health checks
+│   │   └── report.py         # applies the checks to the real system and simulated incidents
 │   └── serving/
 │       ├── predict_batch.py  # batch scoring CLI (primary inference path)
 │       ├── app.py            # REST API: /health, /predict (secondary path)
@@ -75,7 +81,8 @@ mlme-walmart-sales-forecasting/
 └── tests/
     ├── test_data_pipeline.py    # pipeline and leakage tests (synthetic data, no download needed)
     ├── test_model.py            # metric, model, baseline and interval tests (synthetic data)
-    └── test_serving.py          # validation, CLI exit codes, fallback, API, training-serving parity
+    ├── test_serving.py          # validation, CLI exit codes, fallback, API, training-serving parity
+    └── test_monitoring.py       # drift metrics, data-quality, performance and run-health rules
 ```
 
 ## Setup
@@ -122,7 +129,7 @@ python -m src.backtest        # rolling-origin backtest over four origins (about
 pytest -q                     # unit tests
 ```
 
-Expected: the pipeline logs 12 `PASS` lines, training ends with `Test WMAE: model 1632 vs seasonal naive 1813`, the backtest ends with `Model beats seasonal naive in 4 of 4 folds`, and the tests report `21 passed`. LightGBM uses parallel threads, so the last digit of some validation numbers can differ slightly between computers; the committed reports come from the run that produced the committed model. The pipeline stops with an error if any leakage check fails. Resulting split:
+Expected: the pipeline logs 12 `PASS` lines, training ends with `Test WMAE: model 1632 vs seasonal naive 1813`, the backtest ends with `Model beats seasonal naive in 4 of 4 folds`, and the tests report `28 passed`. LightGBM uses parallel threads, so the last digit of some validation numbers can differ slightly between computers; the committed reports come from the run that produced the committed model. The pipeline stops with an error if any leakage check fails. Resulting split:
 
 | Split | Dates | Weeks | Rows | Holiday weeks |
 |---|---|---|---|---|
@@ -203,13 +210,26 @@ Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/predict -ContentType "
 ## Measure performance and robustness
 
 ```bash
-python -m src.serving.benchmark     # batch throughput and API latency (about 2 minutes)
+python -m src.serving.benchmark     # batch throughput, API latency and load test (about 3 minutes)
 python -m src.serving.benchmark --report-only   # rebuild the report from the saved measurements
 python -m src.serving.robustness    # 26 edge cases against the real model (about 30 seconds)
 ```
 
-* `reports/benchmark.md`: batch throughput in rows per second for batches of 1,000 to 115,064 rows (median and range over repeated runs, time per stage), the end-to-end CLI run, and `POST /predict` latency percentiles (p50, p95, p99) from a real local server. Numbers depend on the machine; the hardware is recorded with them.
+* `reports/benchmark.md`: batch throughput in rows per second for batches of 1,000 to 115,064 rows (median and range over repeated runs, time per stage), the end-to-end CLI run, `POST /predict` latency percentiles (p50, p95, p99) from a real local server, and latency and capacity under 1 to 16 concurrent clients with one and several server processes. Numbers depend on the machine; the hardware is recorded with them.
 * `reports/robustness.md`: how the system handles missing values, unobserved categories, extreme numeric outliers, malformed inputs and system failures, as expected versus observed behaviour for each case. The script exits with code 1 if any case misbehaves.
+
+## Monitor
+
+```bash
+python -m src.monitoring.report     # checks on the real system and five simulated incidents (about 1-3 minutes)
+```
+
+`docs/monitoring.md` is the monitoring blueprint:
+* what is measured, in four layers: data quality, data drift, concept drift and system health
+* the warning and alert thresholds, with the reasoning behind each
+* the response to each alert, and the retraining, promotion and rollback policy
+
+`reports/monitoring.md` applies the checks to the real system (input and forecast drift against the same weeks last year, every week of sales history, a week-by-week replay of the test window, and a real batch run) and to five simulated incidents, showing which check catches each one and when.
 
 ## Data
 
