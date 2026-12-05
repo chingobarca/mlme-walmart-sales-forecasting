@@ -46,7 +46,7 @@ from src.config import (ARTIFACT_DIR, CATEGORICAL_IDS, EXTERNAL_COVARIATES, FIGU
                         PROCESSED_DIR, REPORT_DIR, SPLITS, TARGET, TREE_CHECKPOINTS,
                         USE_EXTERNAL_COVARIATES)
 from src.intervals import IntervalCalibrator, coverage, mean_width
-from src.metrics import breakdown, evaluate, holiday_weights
+from src.evaluate import breakdown, evaluate, holiday_weights
 from src.preprocessing import EXCLUDED_FEATURES, NUMERIC_FEATURES, build_preprocessor
 
 log = logging.getLogger("train")
@@ -409,7 +409,7 @@ def write_model_report(metrics: dict, seg: pd.DataFrame, importance: pd.DataFram
               "| Feature | Share |", "|---|---|"]
     lines += [f"| {r.feature} | {r.share:.1%} |" for r in top.itertuples()]
     lines += ["", "## Known limitations", "",
-              f"* **Moving holidays that the dataset does not flag.** Easter moved from 24 Apr 2011 to 8 Apr 2012, so "
+              "* **Moving holidays that the dataset does not flag.** Easter moved from 24 Apr 2011 to 8 Apr 2012, so "
               "the year-ago lags point at the wrong week; the early-April 2012 peak is visibly under-forecast "
               "(see `reports/figures/test_forecast_vs_actual.png`). An Easter flag would be the next feature to add.",
               f"* **Slight under-forecasting on test** (bias {t['LightGBM']['Bias']:+.2%}). The model is trained up to "

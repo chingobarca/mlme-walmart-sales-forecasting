@@ -37,9 +37,9 @@ from src.config import FIGURE_DIR, MONITORING as T, PROCESSED_DIR, RAW_FILES, RE
 from src.intervals import IntervalCalibrator
 from src.monitoring.checks import (ALERT, OK, WARN, batch_run_health, feature_drift, history_quality,
                                    new_series_share, prediction_drift, retraining_trigger, weekly_performance, worst)
-from src.serving import predict_batch
-from src.serving.service import ForecastService
-from src.serving.validation import validate_records
+from serving import predict_batch
+from serving.service import ForecastService
+from serving.validation import validate_records
 from src.train import baseline_predictions, build_model, fit, load_split, predict
 
 NAIVE = "Seasonal naive (same week last year)"

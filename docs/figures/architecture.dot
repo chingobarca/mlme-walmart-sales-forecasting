@@ -13,9 +13,9 @@ digraph architecture {
         label=<<b>Offline: build and evaluate</b> (run when retraining)>;
         labeljust=l; fontsize=12; style="rounded,filled"; fillcolor="#f3f6f9"; color="#c9d3dc";
         raw      [label="Raw CSVs\ntrain, test, features, stores", shape=cylinder, fillcolor="#e8eef3"];
-        pipeline [label=<<b>data_pipeline.py</b><br/>validate, clean, calendar,<br/>year-ago lags, time split,<br/>leakage audit (12 checks)>];
-        train    [label=<<b>train.py</b><br/>baselines, LightGBM pipeline,<br/>ablations, 80% intervals>];
-        backtest [label=<<b>backtest.py</b><br/>rolling-origin check<br/>(4 time origins)>];
+        pipeline [label=<<b>src/data_pipeline.py</b><br/>validate, clean, calendar,<br/>year-ago lags, time split,<br/>leakage audit (12 checks)>];
+        train    [label=<<b>src/train.py</b><br/>baselines, LightGBM pipeline,<br/>ablations, 80% intervals>];
+        backtest [label=<<b>src/backtest.py</b><br/>rolling-origin check<br/>(4 time origins)>];
         artifacts [label=<<b>artifacts/</b><br/>model.joblib<br/>prediction_intervals.json<br/>model_metadata.json (SHA-256)>, shape=cylinder, fillcolor="#dbe9f6", color="#2b8cbe"];
         raw -> pipeline -> train -> artifacts;
         pipeline -> backtest;
@@ -26,10 +26,10 @@ digraph architecture {
         labeljust=l; fontsize=12; style="rounded,filled"; fillcolor="#f6f8f3"; color="#cfd9c4";
         input   [label="Input CSV\nStore, Dept, Date", shape=note, fillcolor="#ffffff"];
         request [label="JSON request", shape=note, fillcolor="#ffffff"];
-        cli     [label=<<b>predict_batch.py</b><br/>batch CLI (primary)<br/>exit codes 0 / 2 / 3 / 4>];
-        api     [label=<<b>app.py</b><br/>REST API (secondary)<br/>/health, /predict, Pydantic>];
-        validation [label=<<b>validation.py</b><br/>data contract:<br/>reject bad rows with reasons>];
-        service [label=<<b>service.py · ForecastService</b><br/>load artifacts once, verify checksums<br/>shared feature functions<br/>model, or fallback heuristic<br/>80% prediction intervals>, fillcolor="#dbe9f6", color="#2b8cbe"];
+        cli     [label=<<b>serving/predict_batch.py</b><br/>batch CLI (primary)<br/>exit codes 0 / 2 / 3 / 4>];
+        api     [label=<<b>serving/app.py</b><br/>REST API (secondary)<br/>/health, /predict, Pydantic>];
+        validation [label=<<b>serving/validation.py</b><br/>data contract:<br/>reject bad rows with reasons>];
+        service [label=<<b>serving/service.py · ForecastService</b><br/>load artifacts once, verify checksums<br/>shared feature functions<br/>model, or fallback heuristic<br/>80% prediction intervals>, fillcolor="#dbe9f6", color="#2b8cbe"];
         history [label="Sales history and\nstore master data", shape=cylinder, fillcolor="#e8eef3"];
         outputs [label="forecasts.csv  ·  rejected.csv\nrun_summary.json  ·  log", shape=note, fillcolor="#ffffff"];
         response [label="JSON response\n(200 / 422 / 503)", shape=note, fillcolor="#ffffff"];

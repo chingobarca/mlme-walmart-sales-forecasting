@@ -22,67 +22,62 @@ Forecast weekly sales for each Walmart store-department pair, using a strict tim
 
 ## Repository layout
 
+The layout follows the assignment's recommended structure (`data/`, `artifacts/`, `src/`, `serving/`, `tests/`), with `docs/` and `reports/` added for the design documents and generated evidence.
+
 ```
 mlme-walmart-sales-forecasting/
-├── README.md            # this file: setup and run commands
+├── README.md            # this file: setup, run commands, curl and batch examples
 ├── requirements.txt     # pinned dependencies
-├── pytest.ini           # test settings (test folder, warning filter)
-├── .gitignore           # keeps data, environments and caches out of Git
 ├── data/
 │   ├── README.md        # how to download the Kaggle data
 │   ├── raw/             # the four CSVs go here (not committed)
 │   └── processed/       # pipeline outputs (generated, not committed)
+├── artifacts/
+│   ├── model.joblib             # fitted preprocessing + LightGBM pipeline (one file)
+│   ├── prediction_intervals.json  # calibration for the 80% prediction intervals
+│   └── model_metadata.json      # version, training window, metrics, library versions, SHA-256
+├── src/
+│   ├── data_pipeline.py # ingestion, cleaning, features, leak-free time split, leakage audit
+│   ├── train.py         # baselines, model training, tree selection, evaluation, artifact export
+│   ├── evaluate.py      # metric calculations: WMAE, MAE, WAPE, bias, segment breakdowns
+│   ├── config.py        # paths, constants, split dates, monitoring thresholds
+│   ├── check_data.py    # verifies the raw data files and schema
+│   ├── preprocessing.py # fitted transformers (fit on the training split only)
+│   ├── eda.py           # figures and data profile for the report
+│   ├── intervals.py     # 80% prediction intervals from past forecast errors
+│   ├── backtest.py      # rolling-origin backtest (four expanding-window folds)
+│   └── monitoring/
+│       ├── checks.py    # PSI, KS, range, data-quality, performance and run-health checks
+│       └── report.py    # applies the checks to the real system and simulated incidents
+├── serving/
+│   ├── app.py           # REST API: /health, /predict (FastAPI)
+│   ├── predict_batch.py # batch scoring CLI (primary inference path)
+│   ├── schemas.py       # Pydantic request and response schemas
+│   ├── benchmark.py     # throughput, latency percentiles and load test
+│   ├── service.py       # loads artifacts once; features, model, fallback, intervals
+│   ├── validation.py    # input data contract shared by CLI and API
+│   └── robustness.py    # edge-case evaluation against the real model
+├── tests/
+│   ├── test_data_pipeline.py    # pipeline and leakage tests (synthetic data, no download needed)
+│   ├── test_model.py            # metric, model, baseline and interval tests (synthetic data)
+│   ├── test_serving.py          # schemas, validation, CLI exit codes, fallback, API, training-serving parity
+│   └── test_monitoring.py       # drift metrics, data-quality, performance and run-health rules
 ├── docs/
 │   ├── problem_formulation.md   # objective, maths, split and leakage design
 │   ├── model_development.md     # baselines, model choice, metrics, evaluation protocol
 │   ├── architecture.md          # system diagram, data contract, status codes, fallback
 │   ├── monitoring.md            # monitoring blueprint: signals, thresholds, alerts, retraining
 │   └── figures/architecture.png # architecture diagram (source: architecture.dot)
-├── artifacts/
-│   ├── model.joblib             # fitted preprocessing + LightGBM pipeline (one file)
-│   ├── prediction_intervals.json  # calibration for the 80% prediction intervals
-│   └── model_metadata.json      # version, training window, metrics, library versions, SHA-256
-├── reports/
-│   ├── figures/         # charts used in the PDF report
-│   ├── data_profile.md  # data-quality facts (generated)
-│   ├── split_summary.csv  # rows, weeks and holidays per split (generated)
-│   ├── leakage_audit.md # executable leakage checks (generated)
-│   ├── model_report.md  # baselines vs model, ablations, segments, intervals (generated)
-│   ├── metrics.json     # all evaluation numbers in machine-readable form (generated)
-│   ├── backtest.md      # rolling-origin backtest over four time origins (generated)
-│   ├── backtest.json    # backtest numbers (generated)
-│   ├── benchmark.md     # throughput and API latency percentiles (generated)
-│   ├── benchmark.json   # benchmark numbers, including every request latency (generated)
-│   ├── robustness.md    # 26 edge cases: expected vs observed behaviour (generated)
-│   ├── robustness.json  # robustness results (generated)
-│   ├── monitoring.md    # monitoring checks on the real system and five simulated incidents (generated)
-│   └── monitoring.json  # monitoring results (generated)
-├── src/
-│   ├── config.py        # paths, constants and split dates
-│   ├── check_data.py    # verifies the raw data files and schema
-│   ├── data_pipeline.py # ingestion, cleaning, features, time split, leakage audit
-│   ├── preprocessing.py # fitted transformers (fit on training split only)
-│   ├── eda.py           # figures and data profile for the report
-│   ├── metrics.py       # WMAE, MAE, WAPE, bias
-│   ├── intervals.py     # 80% prediction intervals from past forecast errors
-│   ├── train.py         # baselines, model training, evaluation, artifact saving
-│   ├── backtest.py      # rolling-origin backtest (four expanding-window folds)
-│   ├── monitoring/
-│   │   ├── checks.py         # PSI, KS, range, data-quality, performance and run-health checks
-│   │   └── report.py         # applies the checks to the real system and simulated incidents
-│   └── serving/
-│       ├── predict_batch.py  # batch scoring CLI (primary inference path)
-│       ├── app.py            # REST API: /health, /predict (secondary path)
-│       ├── service.py        # loads artifacts once; features, model, fallback, intervals
-│       ├── validation.py     # input data contract shared by CLI and API
-│       ├── schemas.py        # Pydantic request and response schemas
-│       ├── benchmark.py      # throughput and latency measurement
-│       └── robustness.py     # edge-case evaluation against the real model
-└── tests/
-    ├── test_data_pipeline.py    # pipeline and leakage tests (synthetic data, no download needed)
-    ├── test_model.py            # metric, model, baseline and interval tests (synthetic data)
-    ├── test_serving.py          # validation, CLI exit codes, fallback, API, training-serving parity
-    └── test_monitoring.py       # drift metrics, data-quality, performance and run-health rules
+├── reports/                     # generated evidence (every number in the docs comes from here)
+│   ├── figures/                 # charts used in the PDF report
+│   ├── data_profile.md, split_summary.csv, leakage_audit.md     # data and split (src.data_pipeline, src.eda)
+│   ├── model_report.md, metrics.json                           # model evaluation (src.train)
+│   ├── backtest.md, backtest.json                              # rolling-origin backtest (src.backtest)
+│   ├── benchmark.md, benchmark.json                            # profiling (serving.benchmark)
+│   ├── robustness.md, robustness.json                          # 26 edge cases (serving.robustness)
+│   └── monitoring.md, monitoring.json                          # monitoring checks (src.monitoring.report)
+├── pytest.ini           # test settings (test folder, warning filter)
+└── .gitignore           # keeps data, environments, outputs and caches out of Git
 ```
 
 ## Setup
@@ -140,7 +135,9 @@ Expected: the pipeline logs 12 `PASS` lines, training ends with `Test WMAE: mode
 
 See `docs/problem_formulation.md` for the reasoning and `reports/leakage_audit.md` for the 12 automated checks.
 
-## Results (test window, 39 untouched weeks)
+## Results
+
+Forecast accuracy on the test window (39 untouched weeks):
 
 | Model | WMAE | WAPE |
 |---|---|---|
@@ -154,12 +151,22 @@ See `docs/problem_formulation.md` for the reasoning and `reports/leakage_audit.m
 
 Details, ablations, segment errors and interval checks are in `reports/model_report.md`, the backtest in `reports/backtest.md`, and the design choices in `docs/model_development.md`.
 
+Operational results, measured on the development laptop (16 logical CPUs, Windows 11; details in `reports/benchmark.md`, `reports/robustness.md` and `reports/monitoring.md`):
+
+| Measure | Result |
+|---|---|
+| Batch scoring of all 115,064 rows, end to end (median of 3) | 4.2 s |
+| API latency, 1 record per request | p50 36 ms, p95 39 ms, p99 42 ms |
+| API under load, 16 concurrent clients | 15 requests/s with 1 server process, 41 with 4 (p95 1,278 ms → 378 ms) |
+| Robustness edge cases behaving as expected | 26 of 26 |
+| Simulated incidents caught by monitoring | 5 of 5 incident types (7 scenarios, including three kinds of failed batch run) |
+
 ## Score new data (batch CLI)
 
 The primary inference path scores a whole file of store-department-weeks with the committed model (no retraining needed; only the raw data must be downloaded). Kaggle's `test.csv` (39 unseen weeks, no sales) is the example input:
 
 ```bash
-python -m src.serving.predict_batch --input data/raw/test.csv --output outputs/forecasts.csv
+python -m serving.predict_batch --input data/raw/test.csv --output outputs/forecasts.csv
 ```
 
 It loads the model once (checking the artifact checksums), validates every row, scores the valid ones in one vectorised pass and writes:
@@ -188,7 +195,7 @@ Exit codes: `0` success, `3` completed with rejected or fallback rows, `2` input
 The same model and validation are also available over HTTP:
 
 ```bash
-uvicorn src.serving.app:app --port 8000
+uvicorn serving.app:app --port 8000
 ```
 
 Interactive documentation: http://127.0.0.1:8000/docs. Example request from a second terminal (macOS / Linux):
@@ -210,9 +217,9 @@ Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/predict -ContentType "
 ## Measure performance and robustness
 
 ```bash
-python -m src.serving.benchmark     # batch throughput, API latency and load test (about 3 minutes)
-python -m src.serving.benchmark --report-only   # rebuild the report from the saved measurements
-python -m src.serving.robustness    # 26 edge cases against the real model (about 30 seconds)
+python -m serving.benchmark     # batch throughput, API latency and load test (about 3 minutes)
+python -m serving.benchmark --report-only   # rebuild the report from the saved measurements
+python -m serving.robustness    # 26 edge cases against the real model (about 30 seconds)
 ```
 
 * `reports/benchmark.md`: batch throughput in rows per second for batches of 1,000 to 115,064 rows (median and range over repeated runs, time per stage), the end-to-end CLI run, `POST /predict` latency percentiles (p50, p95, p99) from a real local server, and latency and capacity under 1 to 16 concurrent clients with one and several server processes. Numbers depend on the machine; the hardware is recorded with them.

@@ -1,8 +1,8 @@
 """The forecasting service: load artifacts once, then score validated records.
 
 Both entry points use this class:
-    src/serving/predict_batch.py   batch CLI (the primary, production path)
-    src/serving/app.py             REST API (secondary, for on-demand requests)
+    serving/predict_batch.py   batch CLI (the primary, production path)
+    serving/app.py             REST API (secondary, for on-demand requests)
 
 Design
     * Loading is separate from scoring. load() reads the model, the interval

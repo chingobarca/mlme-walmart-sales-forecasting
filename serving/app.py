@@ -5,7 +5,7 @@ ForecastService, for a planner who needs a quick forecast for a handful of
 store-department-weeks without running a batch job.
 
 Run (from the repository root):
-    uvicorn src.serving.app:app --port 8000
+    uvicorn serving.app:app --port 8000
 Docs: http://127.0.0.1:8000/docs
 
 Endpoints and status codes
@@ -24,10 +24,10 @@ from contextlib import asynccontextmanager
 import pandas as pd
 from fastapi import FastAPI, HTTPException, Request
 
-from src.serving.schemas import (Forecast, ForecastRequest, ForecastResponse, HealthResponse,
+from serving.schemas import (Forecast, ForecastRequest, ForecastResponse, HealthResponse,
                                  RejectedRecord)
-from src.serving.service import ForecastService
-from src.serving.validation import forecast_window, validate_records
+from serving.service import ForecastService
+from serving.validation import forecast_window, validate_records
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")  # no-op if already set
 log = logging.getLogger("api")

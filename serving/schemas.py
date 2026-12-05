@@ -1,7 +1,7 @@
 """Input and output contracts (Pydantic) for the REST API.
 
 The batch CLI reads CSV files, so it validates whole columns at once
-(src/serving/validation.py) using the same rules; these schemas define the
+(serving/validation.py) using the same rules; these schemas define the
 contract for single JSON requests and are reused in the API documentation.
 """
 from __future__ import annotations

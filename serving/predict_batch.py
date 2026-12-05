@@ -1,7 +1,7 @@
 """Batch scoring CLI: forecast every store-department-week in an input file.
 
 Usage (from the repository root):
-    python -m src.serving.predict_batch --input data/raw/test.csv --output outputs/forecasts.csv
+    python -m serving.predict_batch --input data/raw/test.csv --output outputs/forecasts.csv
 
 Input   CSV with Store, Dept, Date (and optionally IsHoliday); extra columns are ignored.
 Output  <output>.csv                one row per valid record, keyed by Id (Store_Dept_Date):
@@ -34,8 +34,8 @@ from pathlib import Path
 import pandas as pd
 
 from src.config import ARTIFACT_DIR, RAW_FILES, ROOT
-from src.serving.service import ArtifactError, ForecastService
-from src.serving.validation import InputFileError, check_columns, validate_records
+from serving.service import ArtifactError, ForecastService
+from serving.validation import InputFileError, check_columns, validate_records
 
 EXIT_OK, EXIT_UNEXPECTED, EXIT_INPUT, EXIT_WARNINGS, EXIT_ARTIFACT = 0, 1, 2, 3, 4
 log = logging.getLogger("predict_batch")

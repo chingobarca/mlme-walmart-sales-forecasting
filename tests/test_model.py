@@ -5,7 +5,7 @@ import pytest
 
 from src.config import SALES_LAGS_WEEKS, TARGET
 from src.intervals import IntervalCalibrator, coverage
-from src.metrics import bias, evaluate, mae, wape, wmae
+from src.evaluate import bias, evaluate, mae, wape, wmae
 from src.train import baseline_predictions, build_model, fit, predict
 
 

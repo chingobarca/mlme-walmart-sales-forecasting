@@ -14,10 +14,10 @@ from fastapi.testclient import TestClient
 
 from src.config import ARTIFACT_DIR, PROCESSED_DIR, RAW_FILES, TARGET
 from src.intervals import IntervalCalibrator
-from src.serving import app as api
-from src.serving import predict_batch
-from src.serving.service import ForecastService, sha256
-from src.serving.validation import InputFileError, validate_records
+from serving import app as api
+from serving import predict_batch
+from serving.service import ForecastService, sha256
+from serving.validation import InputFileError, validate_records
 from src.train import build_model, fit
 
 HISTORY_END = pd.Timestamp("2012-02-24")  # last week of the synthetic history

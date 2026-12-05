@@ -14,11 +14,11 @@ This document describes how the system turns raw data into a saved model, and ho
 
 | Component | File | Responsibility |
 |---|---|---|
-| Batch CLI | `src/serving/predict_batch.py` | Parse arguments, read the input file, call validation and the service, write outputs, log the run, return an exit code |
-| REST API | `src/serving/app.py` | `GET /health`, `POST /predict`; request and response schemas enforced by Pydantic |
-| Schemas | `src/serving/schemas.py` | The API's input and output contracts |
-| Validation | `src/serving/validation.py` | Business rules shared by both entry points; rejects bad rows with a reason instead of failing the whole batch |
-| Forecast service | `src/serving/service.py` | Loads and verifies artifacts once; builds features; scores in chunks; applies the fallback and the intervals |
+| Batch CLI | `serving/predict_batch.py` | Parse arguments, read the input file, call validation and the service, write outputs, log the run, return an exit code |
+| REST API | `serving/app.py` | `GET /health`, `POST /predict`; request and response schemas enforced by Pydantic |
+| Schemas | `serving/schemas.py` | The API's input and output contracts |
+| Validation | `serving/validation.py` | Business rules shared by both entry points; rejects bad rows with a reason instead of failing the whole batch |
+| Forecast service | `serving/service.py` | Loads and verifies artifacts once; builds features; scores in chunks; applies the fallback and the intervals |
 | Shared features | `src/data_pipeline.py` | `add_calendar_features` and `add_sales_lags`: the same functions build features for training and for serving |
 | Artifacts | `artifacts/` | The fitted pipeline (preprocessing + model), the interval calibration and the metadata with checksums |
 
@@ -86,7 +86,7 @@ Every batch run gets a short run ID that appears on every log line (console and 
 
 ## 7. Performance and robustness
 
-Measured by `python -m src.serving.benchmark` and `python -m src.serving.robustness`; results in `reports/benchmark.md` and `reports/robustness.md`.
+Measured by `python -m serving.benchmark` and `python -m serving.robustness`; results in `reports/benchmark.md` and `reports/robustness.md`.
 
 * **Throughput:** measured rows per second for batches of 1,000 to 115,064 rows, the time spent in each stage and an end-to-end run of the CLI are in `reports/benchmark.md`, with the hardware they were measured on. A full 39-week forecast for every store and department completes in seconds.
 * **Latency:** profiling showed that the year-ago lag lookup originally searched the full 143-week sales history for every request, close to 90% of single-record scoring time. The service now keeps only the 41 weeks a forecast can need and, for small requests, only the requested store-departments' history. The feature function is unchanged and a test confirms identical features; API latency fell about threefold (measured during development).

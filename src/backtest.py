@@ -32,7 +32,7 @@ import pandas as pd
 
 from src.config import BACKTEST_ORIGINS, BACKTEST_WEEKS, FIGURE_DIR, INTERVAL_LEVEL, REPORT_DIR, TARGET
 from src.intervals import IntervalCalibrator, coverage
-from src.metrics import evaluate
+from src.evaluate import evaluate
 from src.train import baseline_predictions, build_model, fit, load_split, predict
 
 log = logging.getLogger("backtest")
