@@ -72,7 +72,7 @@ $$\text{WAPE} = \frac{\sum_i |y_i - \hat{y}_i|}{\sum_i |y_i|}$$
 
 ## 3. Serving paradigm
 
-Forecasts are needed once per planning cycle, for every store-department pair at the same time, and nobody waits on an individual prediction. The primary inference path is therefore a **batch scoring job**: a CLI script that reads a file of upcoming store-department-weeks, scores them in one vectorised pass, and writes one forecast per record ID (`Store_Dept_Date`). Kaggle's `test.csv` (115,064 rows, 2 Nov 2012 – 26 Jul 2013) is used as this unseen input file. Throughput (records per second) is the operational metric.
+Forecasts are needed once per planning cycle, for every store-department pair at the same time, and nobody waits on an individual prediction. The primary inference path is therefore a **batch scoring job**: a CLI script that reads a file of upcoming store-department-weeks, scores them in one vectorised pass, and writes one forecast per record ID (`Store_Dept_Date`). Kaggle's `test.csv` (115,064 rows, 2 Nov 2012 – 26 Jul 2013) is used as this unseen input file. Throughput (records per second) is the operational metric. A small REST API (`/health`, `/predict`) reuses the same scoring service for occasional on-demand requests; the design of both paths is in `docs/architecture.md`.
 
 ## 4. Data
 

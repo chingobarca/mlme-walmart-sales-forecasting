@@ -6,8 +6,10 @@ Usage (from the repository root):
 Input   CSV with Store, Dept, Date (and optionally IsHoliday); extra columns are ignored.
 Output  <output>.csv                one row per valid record, keyed by Id (Store_Dept_Date):
                                     forecast, 80% interval, prediction source and flags
-        <output>_rejected.csv       rows that failed validation, with the reason (only if any)
-        <output>_run_summary.json   run ID, counts, timings, throughput, model version
+        <output>_rejected.csv       rows that failed validation, with their line number in the
+                                    input file and the reason (only if any)
+        <output>_run_summary.json   run ID, status, counts, timings, throughput, model version;
+                                    also written for failed runs (status "failed", error, exit code)
         logs/predict_batch.log      the run log (appended)
 
 Exit codes (for schedulers and CI)
@@ -77,7 +79,7 @@ def run(args: argparse.Namespace, run_id: str) -> int:
         raw = pd.read_csv(args.input)
     except FileNotFoundError:
         raise InputFileError(f"input file not found: {args.input}")
-    except (pd.errors.ParserError, pd.errors.EmptyDataError, UnicodeDecodeError) as exc:
+    except (pd.errors.ParserError, pd.errors.EmptyDataError, UnicodeDecodeError, OSError) as exc:
         raise InputFileError(f"input file is not a readable CSV: {exc}")
     extra = check_columns(raw)
     if extra:
@@ -121,19 +123,26 @@ def run(args: argparse.Namespace, run_id: str) -> int:
                     "write_output": round(write_s, 3), "total": round(total_s, 3)},
         "throughput_rows_per_s": {"scoring": round(len(forecasts) / scoring_s), "end_to_end": round(len(forecasts) / total_s)},
     })
-    summary_path = args.output.with_name(args.output.stem + "_run_summary.json")
-    summary_path.write_text(json.dumps(summary, indent=2), encoding="utf-8")
+    write_summary(summary, args.output)
     log.info("Wrote %s forecasts to %s in %.1f s (%s rows/s end to end, %s rows/s scoring); status: %s",
              f"{len(forecasts):,}", args.output, total_s, f"{summary['throughput_rows_per_s']['end_to_end']:,}",
              f"{summary['throughput_rows_per_s']['scoring']:,}", status)
     return EXIT_WARNINGS if status != "success" else EXIT_OK
 
 
+def write_summary(summary: dict, output: Path) -> None:
+    path = output.with_name(output.stem + "_run_summary.json")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(summary, indent=2), encoding="utf-8")
+
+
 def _write_rejected(rejected: pd.DataFrame, output: Path) -> None:
     if len(rejected):
         path = output.with_name(output.stem + "_rejected.csv")
         path.parent.mkdir(parents=True, exist_ok=True)
-        rejected.to_csv(path, index=False)
+        # line_in_file counts the header as line 1, as a spreadsheet or text editor shows it
+        rejected.insert(0, "line_in_file", rejected["position"] + 2)
+        rejected.drop(columns="position").to_csv(path, index=False)
         log.warning("Wrote %s rejected rows with reasons to %s", f"{len(rejected):,}", path)
 
 
@@ -141,17 +150,24 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     run_id = uuid.uuid4().hex[:8]
     setup_logging(args.log_file, run_id)
+    started = datetime.now(timezone.utc).isoformat(timespec="seconds")
     try:
         return run(args, run_id)
     except InputFileError as exc:
         log.error("Input error: %s", exc)
-        return EXIT_INPUT
+        code, error = EXIT_INPUT, f"input error: {exc}"
     except (ArtifactError, FileNotFoundError) as exc:
         log.error("Artifact error: %s", exc)
-        return EXIT_ARTIFACT
-    except Exception:
+        code, error = EXIT_ARTIFACT, f"artifact error: {exc}"
+    except Exception as exc:
         log.exception("Unexpected error")
-        return EXIT_UNEXPECTED
+        code, error = EXIT_UNEXPECTED, f"unexpected error: {exc!r}"
+    try:  # a machine-readable record of the failure for the scheduler / monitoring
+        write_summary({"run_id": run_id, "started_utc": started, "input": str(args.input),
+                       "output": str(args.output), "status": "failed", "exit_code": code, "error": error}, args.output)
+    except OSError:
+        log.exception("Could not write the run summary")
+    return code
 
 
 if __name__ == "__main__":

@@ -1,0 +1,47 @@
+// System architecture diagram. Source for docs/figures/architecture.png.
+// Regenerate (requires Graphviz): dot -Tpng -Gdpi=180 docs/figures/architecture.dot -o docs/figures/architecture.png
+digraph architecture {
+    rankdir=TB;
+    newrank=true;
+    nodesep=0.35;
+    ranksep=0.55;
+    fontname="Helvetica";
+    node [fontname="Helvetica", fontsize=11, style="rounded,filled", shape=box, color="#5b6770", fillcolor="#ffffff", penwidth=1.1];
+    edge [fontname="Helvetica", fontsize=9.5, color="#5b6770", arrowsize=0.7];
+
+    subgraph cluster_offline {
+        label=<<b>Offline: build and evaluate</b> (run when retraining)>;
+        labeljust=l; fontsize=12; style="rounded,filled"; fillcolor="#f3f6f9"; color="#c9d3dc";
+        raw      [label="Raw CSVs\ntrain, test, features, stores", shape=cylinder, fillcolor="#e8eef3"];
+        pipeline [label=<<b>data_pipeline.py</b><br/>validate, clean, calendar,<br/>year-ago lags, time split,<br/>leakage audit (12 checks)>];
+        train    [label=<<b>train.py</b><br/>baselines, LightGBM pipeline,<br/>ablations, 80% intervals>];
+        backtest [label=<<b>backtest.py</b><br/>rolling-origin check<br/>(4 time origins)>];
+        artifacts [label=<<b>artifacts/</b><br/>model.joblib<br/>prediction_intervals.json<br/>model_metadata.json (SHA-256)>, shape=cylinder, fillcolor="#dbe9f6", color="#2b8cbe"];
+        raw -> pipeline -> train -> artifacts;
+        pipeline -> backtest;
+    }
+
+    subgraph cluster_serving {
+        label=<<b>Inference</b> (decoupled from training code)>;
+        labeljust=l; fontsize=12; style="rounded,filled"; fillcolor="#f6f8f3"; color="#cfd9c4";
+        input   [label="Input CSV\nStore, Dept, Date", shape=note, fillcolor="#ffffff"];
+        request [label="JSON request", shape=note, fillcolor="#ffffff"];
+        cli     [label=<<b>predict_batch.py</b><br/>batch CLI (primary)<br/>exit codes 0 / 2 / 3 / 4>];
+        api     [label=<<b>app.py</b><br/>REST API (secondary)<br/>/health, /predict, Pydantic>];
+        validation [label=<<b>validation.py</b><br/>data contract:<br/>reject bad rows with reasons>];
+        service [label=<<b>service.py · ForecastService</b><br/>load artifacts once, verify checksums<br/>shared feature functions<br/>model, or fallback heuristic<br/>80% prediction intervals>, fillcolor="#dbe9f6", color="#2b8cbe"];
+        history [label="Sales history and\nstore master data", shape=cylinder, fillcolor="#e8eef3"];
+        outputs [label="forecasts.csv  ·  rejected.csv\nrun_summary.json  ·  log", shape=note, fillcolor="#ffffff"];
+        response [label="JSON response\n(200 / 422 / 503)", shape=note, fillcolor="#ffffff"];
+        { rank=same; input -> request [style=invis]; }  // primary path drawn on the left
+        { rank=same; cli -> api [style=invis]; }
+        input -> cli -> validation;
+        request -> api -> validation;
+        validation -> service;
+        history -> service;
+        service -> outputs;
+        service -> response;
+    }
+
+    artifacts -> service [label="  loaded once,\n  checksums verified", color="#2b8cbe", fontcolor="#2b8cbe", penwidth=1.4];
+}

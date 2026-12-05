@@ -34,7 +34,8 @@ mlme-walmart-sales-forecasting/
 ├── docs/
 │   ├── problem_formulation.md   # objective, maths, split and leakage design
 │   ├── model_development.md     # baselines, model choice, metrics, evaluation protocol
-│   └── architecture.md          # system diagram, data contract, status codes, fallback
+│   ├── architecture.md          # system diagram, data contract, status codes, fallback
+│   └── figures/architecture.png # architecture diagram (source: architecture.dot)
 ├── artifacts/
 │   ├── model.joblib             # fitted preprocessing + LightGBM pipeline (one file)
 │   ├── prediction_intervals.json  # calibration for the 80% prediction intervals
@@ -152,19 +153,21 @@ It loads the model once (checking the artifact checksums), validates every row, 
 | File | Content |
 |---|---|
 | `outputs/forecasts.csv` | one row per record: `Id`, forecast, 80% interval, prediction source and flags |
-| `outputs/forecasts_rejected.csv` | rows that failed validation, with the reason (only if any) |
-| `outputs/forecasts_run_summary.json` | run ID, row counts, time per stage, rows per second, model version and checksum |
+| `outputs/forecasts_rejected.csv` | rows that failed validation, with their line number in the input file and the reason (only if any) |
+| `outputs/forecasts_run_summary.json` | run ID, status, row counts, time per stage, rows per second, model version and checksum (written for failed runs too) |
 | `logs/predict_batch.log` | the run log |
 
 Example output:
 
 ```
 Id,Store,Dept,Date,forecast,lower_80,upper_80,prediction_source,new_series,has_year_ago_sales,model_version
-1_1_2012-11-02,1,1,2012-11-02,38955.39,35451.81,44327.11,model,False,True,20261204
-1_1_2012-11-09,1,1,2012-11-09,20745.57,18402.65,24775.48,model,False,True,20261204
+1_1_2012-11-02,1,1,2012-11-02,38955.39,35451.81,44327.11,model,False,True,20261205
+1_1_2012-11-09,1,1,2012-11-09,20745.57,18402.65,24775.48,model,False,True,20261205
 ```
 
 Exit codes: `0` success, `3` completed with rejected or fallback rows, `2` input error, `4` model artifact error, `1` unexpected error. The input contract, fallback behaviour and architecture diagram are in `docs/architecture.md`.
+
+![System architecture](docs/figures/architecture.png)
 
 ## Serve on demand (REST API, optional)
 

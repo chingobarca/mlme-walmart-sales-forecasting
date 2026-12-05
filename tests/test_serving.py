@@ -108,11 +108,14 @@ def test_batch_cli_exit_codes(setup, tmp_path):
     partial = tmp_path / "partial.csv"
     pd.DataFrame({"Store": [1, 1], "Dept": [1, 1], "Date": ["2012-03-02", "2012-03-05"]}).to_csv(partial, index=False)
     assert cli(setup, partial, "out2/f.csv") == predict_batch.EXIT_WARNINGS
-    assert pd.read_csv(setup / "out2/f_rejected.csv").reason.str.contains("Friday").all()
+    rejected = pd.read_csv(setup / "out2/f_rejected.csv")
+    assert rejected.reason.str.contains("Friday").all() and rejected.line_in_file.tolist() == [3]
 
     no_date = tmp_path / "no_date.csv"
     pd.DataFrame({"Store": [1], "Dept": [1]}).to_csv(no_date, index=False)
-    assert cli(setup, no_date) == predict_batch.EXIT_INPUT
+    assert cli(setup, no_date, "out3/f.csv") == predict_batch.EXIT_INPUT
+    failed = json.loads((setup / "out3/f_run_summary.json").read_text())
+    assert failed["status"] == "failed" and failed["exit_code"] == 2 and "Date" in failed["error"]
     assert cli(setup, tmp_path / "missing.csv") == predict_batch.EXIT_INPUT
 
     tampered = setup.parent / "tampered"
