@@ -102,6 +102,9 @@ def test_batch_cli_scores_file_and_writes_outputs(setup):
     assert out.new_series.tolist() == [False, False, True]  # Dept 9 has no history: fallback levels
     summary = json.loads((setup / "out/forecasts_run_summary.json").read_text())
     assert summary["status"] == "success" and summary["rows"]["scored"] == 3
+    import logging
+    open_logs = [h for h in logging.getLogger().handlers if isinstance(h, logging.FileHandler)]
+    assert not open_logs  # the CLI released its log file (otherwise Windows locks it)
 
 
 def test_batch_cli_exit_codes(setup, tmp_path):
@@ -126,6 +129,16 @@ def test_batch_cli_exit_codes(setup, tmp_path):
         (tampered / "artifacts" / f).write_bytes((setup / "artifacts" / f).read_bytes())
     (tampered / "artifacts/model.joblib").write_bytes((setup / "artifacts/model.joblib").read_bytes() + b"x")
     assert cli(tampered, partial) == predict_batch.EXIT_ARTIFACT  # checksum mismatch
+
+
+# ------------------------------------------------------------ fast lag lookup
+def test_fast_history_lookup_gives_identical_features(setup):
+    from src.data_pipeline import add_calendar_features, add_sales_lags
+    service = load(setup)
+    records = pd.DataFrame({"Store": [1, 2, 2, 1], "Dept": [1, 3, 9, 2], "IsHoliday": False,
+                            "Date": pd.to_datetime(["2012-03-02", "2012-06-01", "2012-03-09", "2012-11-23"])})
+    slow = add_sales_lags(add_calendar_features(records.merge(service.stores, on="Store", how="left")), service.history)
+    assert service.build_features(records).equals(slow)  # same values, searching far less history
 
 
 # ------------------------------------------------------------------- fallback

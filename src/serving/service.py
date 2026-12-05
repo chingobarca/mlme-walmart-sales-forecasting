@@ -12,6 +12,10 @@ Design
     * Features are built with the SAME functions as training (add_calendar_features,
       add_sales_lags from src/data_pipeline.py), and the fitted preprocessing is
       inside the model pipeline, so serving cannot drift from training.
+    * Speed: the year-ago lags only ever read 41 weeks of history (lags of 51-53
+      weeks for dates 1-39 weeks ahead), so load() keeps just that window, and a
+      small request is given only the history of the store-departments it asks
+      for. The feature function is unchanged; it simply searches less data.
     * Fallback: if the model fails on a chunk, or returns a non-finite value, those
       rows get a heuristic forecast (same week last year, else the series' average,
       else the department's, else the global average) and are marked
@@ -31,12 +35,14 @@ import joblib
 import numpy as np
 import pandas as pd
 
-from src.config import ARTIFACT_DIR, KEYS, RAW_FILES, TARGET, USE_EXTERNAL_COVARIATES
+from src.config import (ARTIFACT_DIR, KEYS, MAX_HORIZON_WEEKS, RAW_FILES, SALES_LAGS_WEEKS, TARGET,
+                        USE_EXTERNAL_COVARIATES)
 from src.data_pipeline import add_calendar_features, add_sales_lags
 from src.intervals import IntervalCalibrator
 
 log = logging.getLogger("serving")
 CHUNK_ROWS = 50_000  # scored per call; limits memory and isolates a failure to one chunk
+SMALL_REQUEST_PAIRS = 500  # up to this many store-departments: look up their history directly
 OUTPUT_COLUMNS = ["Id", "Store", "Dept", "Date", "forecast", "lower_80", "upper_80",
                   "prediction_source", "new_series", "has_year_ago_sales", "model_version"]
 
@@ -84,6 +90,7 @@ class ForecastService:
             if not allow_degraded:
                 raise
             log.exception("Model artifacts unusable: running in DEGRADED mode (heuristic forecasts only)")
+        service._index_lag_history()
         service._series_level = history.groupby(["Store", "Dept"])[TARGET].mean()
         service._dept_level = history.groupby("Dept")[TARGET].mean()
         service._global_level = float(history[TARGET].mean())
@@ -124,11 +131,35 @@ class ForecastService:
         return self.history["Date"].max()
 
     # ------------------------------------------------------------------ scoring
+    def _index_lag_history(self) -> None:
+        """Keep only the history weeks any forecastable date can need, grouped by series."""
+        end = self.last_sales_week
+        first = end + pd.Timedelta(weeks=1 - max(SALES_LAGS_WEEKS))
+        last = end + pd.Timedelta(weeks=MAX_HORIZON_WEEKS - min(SALES_LAGS_WEEKS))
+        window = self.history[(self.history["Date"] >= first) & (self.history["Date"] <= last)]
+        self._lag_history = window.reset_index(drop=True)
+        self._lag_by_pair = dict(tuple(window.groupby(["Store", "Dept"])))
+        self._forecastable = (end + pd.Timedelta(weeks=1), end + pd.Timedelta(weeks=MAX_HORIZON_WEEKS))
+
+    def _history_for(self, records: pd.DataFrame) -> pd.DataFrame:
+        """The smallest slice of sales history that gives the records their exact lag values."""
+        if not hasattr(self, "_lag_history"):
+            self._index_lag_history()
+        lo, hi = self._forecastable
+        if records["Date"].min() < lo or records["Date"].max() > hi:
+            return self.history  # dates outside the validated window: search everything
+        pairs = records[["Store", "Dept"]].drop_duplicates().itertuples(index=False, name=None)
+        pairs = list(pairs)
+        if len(pairs) > SMALL_REQUEST_PAIRS:
+            return self._lag_history
+        frames = [self._lag_by_pair[p] for p in pairs if p in self._lag_by_pair]
+        return pd.concat(frames, ignore_index=True) if frames else self._lag_history.iloc[:0]
+
     def build_features(self, records: pd.DataFrame) -> pd.DataFrame:
         """Same feature steps as training: store attributes, calendar, year-ago lags."""
         rows = records.merge(self.stores, on="Store", how="left")  # stores are checked by validation
         rows = add_calendar_features(rows)
-        return add_sales_lags(rows, self.history)
+        return add_sales_lags(rows, self._history_for(records))
 
     def heuristic(self, features: pd.DataFrame) -> np.ndarray:
         """Fallback forecast that needs no model: last year's sale, else the best-known average."""

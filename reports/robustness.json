@@ -1,0 +1,188 @@
+{
+  "passed": 26,
+  "total": 26,
+  "cases": [
+    {
+      "category": "Missing values",
+      "case": "Empty Date cell",
+      "expected": "Row rejected with a reason; other rows still scored (exit 3)",
+      "observed": "exit 3; 3 scored; rejected: Date is missing or not a valid YYYY-MM-DD date",
+      "passed": true
+    },
+    {
+      "category": "Missing values",
+      "case": "Empty Store cell",
+      "expected": "Row rejected with a reason; other rows still scored",
+      "observed": "exit 3; rejected: Store is missing",
+      "passed": true
+    },
+    {
+      "category": "Missing values",
+      "case": "IsHoliday column absent",
+      "expected": "Holiday flag taken from the holiday calendar; all rows scored",
+      "observed": "5,932 of 5,932 scored; weeks flagged as holiday: 2012-11-23",
+      "passed": true
+    },
+    {
+      "category": "Missing values",
+      "case": "No sales a year earlier (young series)",
+      "expected": "Model scores them (missing lag handled natively); flagged has_year_ago_sales = false",
+      "observed": "2,005 rows without year-ago sales, all scored by the model with finite forecasts",
+      "passed": true
+    },
+    {
+      "category": "Missing values",
+      "case": "Store size missing in store master data",
+      "expected": "Size imputed with the training median; forecast finite",
+      "observed": "forecast 20,746 with size, 20,746 with size imputed",
+      "passed": true
+    },
+    {
+      "category": "Unobserved categories",
+      "case": "New department in a known store (Kaggle test has 11 such pairs)",
+      "expected": "Scored by the model using department-level averages; flagged new_series; interval given",
+      "observed": "36 rows from 11 new pairs scored, all with forecast and interval",
+      "passed": true
+    },
+    {
+      "category": "Unobserved categories",
+      "case": "Department never seen in any store (Dept 999)",
+      "expected": "Scored using the global average level; flagged new_series",
+      "observed": "forecast 13,031, new_series = True",
+      "passed": true
+    },
+    {
+      "category": "Unobserved categories",
+      "case": "Store not in the store master data (Store 46)",
+      "expected": "Row rejected: store attributes unknown",
+      "observed": "exit 3; rejected: Store is not in the store master data (stores.csv)",
+      "passed": true
+    },
+    {
+      "category": "Unobserved categories",
+      "case": "Store type never seen in training (Type 'D')",
+      "expected": "Unknown category ignored by the encoder; forecast finite",
+      "observed": "forecast 20,746",
+      "passed": true
+    },
+    {
+      "category": "Extreme numeric outliers",
+      "case": "Huge store number (10^12)",
+      "expected": "Row rejected (not a real store); no overflow or crash",
+      "observed": "exit 3; rejected: Store is not in the store master data (stores.csv)",
+      "passed": true
+    },
+    {
+      "category": "Extreme numeric outliers",
+      "case": "Negative, zero and fractional Dept (-5, 0, 1.5)",
+      "expected": "All three rows rejected with a reason",
+      "observed": "exit 3; 3 rejected: Dept must be a whole number of at least 1",
+      "passed": true
+    },
+    {
+      "category": "Extreme numeric outliers",
+      "case": "Sales spike of $1 billion in last year's history",
+      "expected": "Forecast stays within the range of sales seen in training (trees cannot extrapolate)",
+      "observed": "forecast 20,746 normally, 101,328 with the spike (training maximum 693,099)",
+      "passed": true
+    },
+    {
+      "category": "Extreme numeric outliers",
+      "case": "Store size of 10^12 square feet",
+      "expected": "Forecast finite and within the training range",
+      "observed": "forecast 20,808",
+      "passed": true
+    },
+    {
+      "category": "Malformed inputs",
+      "case": "Empty file (0 bytes)",
+      "expected": "Run stops with exit 2 and a failure summary",
+      "observed": "exit 2; summary status 'failed': input error: input file is not a readable CSV: No columns to parse from file",
+      "passed": true
+    },
+    {
+      "category": "Malformed inputs",
+      "case": "Header only, no rows",
+      "expected": "Exit 2: input has no rows",
+      "observed": "exit 2",
+      "passed": true
+    },
+    {
+      "category": "Malformed inputs",
+      "case": "Semicolon-separated file",
+      "expected": "Exit 2: required columns missing",
+      "observed": "exit 2: input error: required column(s) missing: Store, Dept, Date (expected Store, Dept, Date and optionally IsHoliday)",
+      "passed": true
+    },
+    {
+      "category": "Malformed inputs",
+      "case": "Binary garbage instead of CSV",
+      "expected": "Exit 2: not a readable CSV (no crash)",
+      "observed": "exit 2",
+      "passed": true
+    },
+    {
+      "category": "Malformed inputs",
+      "case": "Text in a number field (Store = 'abc')",
+      "expected": "Row rejected with a reason",
+      "observed": "exit 3; rejected: Store must be a whole number of at least 1",
+      "passed": true
+    },
+    {
+      "category": "Malformed inputs",
+      "case": "Ambiguous date format (02/11/2012)",
+      "expected": "Row rejected, not guessed as 11 Feb or 2 Nov",
+      "observed": "exit 3; rejected: Date is missing or not a valid YYYY-MM-DD date",
+      "passed": true
+    },
+    {
+      "category": "Malformed inputs",
+      "case": "Dates that are not Fridays, in the past, or beyond 39 weeks",
+      "expected": "Each row rejected with its own reason",
+      "observed": "exit 3; 3 rejected: Date is beyond the supported horizon of 39 weeks (latest allowed 2013-07-26); Date must be a Friday (the day that ends the sales week); Date must be after the last week of known sales (2012-10-26)",
+      "passed": true
+    },
+    {
+      "category": "Malformed inputs",
+      "case": "Duplicate rows",
+      "expected": "First copy scored, repeats rejected",
+      "observed": "exit 3; 3 scored, 2 rejected as duplicates",
+      "passed": true
+    },
+    {
+      "category": "Malformed inputs",
+      "case": "Extra unexpected columns",
+      "expected": "Ignored (listed in the log); all rows scored, exit 0",
+      "observed": "exit 0; 3 scored",
+      "passed": true
+    },
+    {
+      "category": "Malformed inputs",
+      "case": "API: broken JSON, wrong types, unknown field, empty or oversized list",
+      "expected": "Each request refused with 422 and a reason; service keeps running",
+      "observed": "status codes [422, 422, 422, 422, 422, 422]; next valid request 200",
+      "passed": true
+    },
+    {
+      "category": "System failures",
+      "case": "Model file corrupted (one byte changed)",
+      "expected": "Checksum check refuses to load it; exit 4; no forecasts written",
+      "observed": "exit 4; forecasts file written: False",
+      "passed": true
+    },
+    {
+      "category": "System failures",
+      "case": "Model raises an error while scoring",
+      "expected": "Every row gets the fallback forecast, marked 'fallback', no interval",
+      "observed": "1,000 rows, all fallback with finite forecasts",
+      "passed": true
+    },
+    {
+      "category": "System failures",
+      "case": "API started with unusable model artifacts",
+      "expected": "/health reports 'degraded'; /predict still answers with fallback forecasts",
+      "observed": "health 'degraded', prediction_source 'fallback'",
+      "passed": true
+    }
+  ]
+}

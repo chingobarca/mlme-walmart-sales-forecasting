@@ -52,16 +52,26 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return p.parse_args(argv)
 
 
-def setup_logging(log_file: Path, run_id: str) -> None:
+def setup_logging(log_file: Path, run_id: str) -> list[logging.Handler]:
     log_file.parent.mkdir(parents=True, exist_ok=True)
     fmt = logging.Formatter(f"%(asctime)s %(levelname)s run={run_id} %(name)s: %(message)s")
     root = logging.getLogger()
     root.setLevel(logging.INFO)
     for handler in list(root.handlers):
         root.removeHandler(handler)
-    for handler in (logging.StreamHandler(sys.stdout), logging.FileHandler(log_file, encoding="utf-8")):
+    handlers = [logging.StreamHandler(sys.stdout), logging.FileHandler(log_file, encoding="utf-8")]
+    for handler in handlers:
         handler.setFormatter(fmt)
         root.addHandler(handler)
+    return handlers
+
+
+def close_logging(handlers: list[logging.Handler]) -> None:
+    """Release the log file (Windows cannot move or delete a file that is still open)."""
+    root = logging.getLogger()
+    for handler in handlers:
+        root.removeHandler(handler)
+        handler.close()
 
 
 def run(args: argparse.Namespace, run_id: str) -> int:
@@ -149,7 +159,14 @@ def _write_rejected(rejected: pd.DataFrame, output: Path) -> None:
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     run_id = uuid.uuid4().hex[:8]
-    setup_logging(args.log_file, run_id)
+    handlers = setup_logging(args.log_file, run_id)
+    try:
+        return _main(args, run_id)
+    finally:
+        close_logging(handlers)
+
+
+def _main(args: argparse.Namespace, run_id: str) -> int:
     started = datetime.now(timezone.utc).isoformat(timespec="seconds")
     try:
         return run(args, run_id)

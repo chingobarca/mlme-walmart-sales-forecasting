@@ -9,7 +9,8 @@ Row rules
     Store, Dept   whole numbers >= 1; Store must exist in the store master data
                   (stores.csv). A new department in a known store is allowed and
                   forecast from department-level averages (flagged new_series)
-    Date          a valid date that is a Friday (weeks are labelled by the Friday
+    Date          an ISO date (YYYY-MM-DD; ambiguous forms such as 02/11/2012 are
+                  rejected rather than guessed) that is a Friday (weeks are labelled by the Friday
                   that ends them), after the last week of known sales and at most
                   MAX_HORIZON_WEEKS (39) weeks after it: the horizon the model was
                   designed and tested for
@@ -69,14 +70,15 @@ def validate_records(df: pd.DataFrame, last_sales_week: pd.Timestamp,
     clean = pd.DataFrame({"position": raw.index})
     for col in ["Store", "Dept"]:
         num = pd.to_numeric(raw[col], errors="coerce")
+        reject(raw[col].isna(), f"{col} is missing")
         bad = num.isna() | (num < 1) | (num != np.floor(num))
         reject(bad, f"{col} must be a whole number of at least 1")
         clean[col] = num.where(~bad, 0).astype(int)
     if known_stores is not None:
         reject(~clean["Store"].isin(list(known_stores)), "Store is not in the store master data (stores.csv)")
 
-    dates = pd.to_datetime(raw["Date"], errors="coerce", format="mixed")
-    reject(dates.isna(), "Date is missing or not a valid date (use YYYY-MM-DD)")
+    dates = pd.to_datetime(raw["Date"], errors="coerce", format="ISO8601")
+    reject(dates.isna(), "Date is missing or not a valid YYYY-MM-DD date")
     reject(dates.notna() & (dates.dt.dayofweek != 4), "Date must be a Friday (the day that ends the sales week)")
     first, last = forecast_window(last_sales_week)
     reject(dates.notna() & (dates < first),

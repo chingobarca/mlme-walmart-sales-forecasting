@@ -16,7 +16,7 @@ Forecast weekly sales for each Walmart store-department pair, using a strict tim
 | 2 | Problem formulation, data pipeline, time-based split, leakage audit | Done |
 | 3 | Baselines, LightGBM model, prediction intervals, rolling backtest, saved artifacts | Done |
 | 4 | Batch scoring CLI and REST API: validation, logging, error codes, fallback | Done |
-| 5 | Throughput and latency benchmark, robustness tests | Planned |
+| 5 | Throughput and latency benchmark, robustness evaluation | Done |
 | 6 | Monitoring blueprint: drift, system metrics, retraining triggers | Planned |
 | 7 | Final report and repository polish | Planned |
 
@@ -48,7 +48,11 @@ mlme-walmart-sales-forecasting/
 │   ├── model_report.md  # baselines vs model, ablations, segments, intervals (generated)
 │   ├── metrics.json     # all evaluation numbers in machine-readable form (generated)
 │   ├── backtest.md      # rolling-origin backtest over four time origins (generated)
-│   └── backtest.json    # backtest numbers (generated)
+│   ├── backtest.json    # backtest numbers (generated)
+│   ├── benchmark.md     # throughput and API latency percentiles (generated)
+│   ├── benchmark.json   # benchmark numbers, including every request latency (generated)
+│   ├── robustness.md    # 26 edge cases: expected vs observed behaviour (generated)
+│   └── robustness.json  # robustness results (generated)
 ├── src/
 │   ├── config.py        # paths, constants and split dates
 │   ├── check_data.py    # verifies the raw data files and schema
@@ -64,7 +68,9 @@ mlme-walmart-sales-forecasting/
 │       ├── app.py            # REST API: /health, /predict (secondary path)
 │       ├── service.py        # loads artifacts once; features, model, fallback, intervals
 │       ├── validation.py     # input data contract shared by CLI and API
-│       └── schemas.py        # Pydantic request and response schemas
+│       ├── schemas.py        # Pydantic request and response schemas
+│       ├── benchmark.py      # throughput and latency measurement
+│       └── robustness.py     # edge-case evaluation against the real model
 └── tests/
     ├── test_data_pipeline.py    # pipeline and leakage tests (synthetic data, no download needed)
     ├── test_model.py            # metric, model, baseline and interval tests (synthetic data)
@@ -115,7 +121,7 @@ python -m src.backtest        # rolling-origin backtest over four origins (about
 pytest -q                     # unit tests
 ```
 
-Expected: the pipeline logs 12 `PASS` lines, training ends with `Test WMAE: model 1632 vs seasonal naive 1813`, the backtest ends with `Model beats seasonal naive in 4 of 4 folds`, and the tests report `20 passed`. LightGBM uses parallel threads, so the last digit of some validation numbers can differ slightly between computers; the committed reports come from the run that produced the committed model. The pipeline stops with an error if any leakage check fails. Resulting split:
+Expected: the pipeline logs 12 `PASS` lines, training ends with `Test WMAE: model 1632 vs seasonal naive 1813`, the backtest ends with `Model beats seasonal naive in 4 of 4 folds`, and the tests report `21 passed`. LightGBM uses parallel threads, so the last digit of some validation numbers can differ slightly between computers; the committed reports come from the run that produced the committed model. The pipeline stops with an error if any leakage check fails. Resulting split:
 
 | Split | Dates | Weeks | Rows | Holiday weeks |
 |---|---|---|---|---|
@@ -192,6 +198,16 @@ Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/predict -ContentType "
 ```
 
 `GET /health` reports whether the model is loaded and which weeks can be forecast. Malformed requests return `422` with the reason.
+
+## Measure performance and robustness
+
+```bash
+python -m src.serving.benchmark     # batch throughput and API latency (about 2 minutes)
+python -m src.serving.robustness    # 26 edge cases against the real model (about 30 seconds)
+```
+
+* `reports/benchmark.md`: batch throughput in rows per second for batches of 1,000 to 115,064 rows (median and range over repeated runs, time per stage), the end-to-end CLI run, and `POST /predict` latency percentiles (p50, p95, p99) from a real local server. Numbers depend on the machine; the hardware is recorded with them.
+* `reports/robustness.md`: how the system handles missing values, unobserved categories, extreme numeric outliers, malformed inputs and system failures, as expected versus observed behaviour for each case. The script exits with code 1 if any case misbehaves.
 
 ## Data
 

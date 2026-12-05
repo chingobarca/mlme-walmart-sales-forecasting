@@ -32,7 +32,7 @@ This document describes how the system turns raw data into a saved model, and ho
 |---|---|---|
 | `Store` | whole number ≥ 1, present in the store master data | row rejected |
 | `Dept` | whole number ≥ 1; a department with no history is allowed | new department: forecast from department-level averages, flagged `new_series` |
-| `Date` | valid date, a Friday, 1 to 39 weeks after the last week of known sales | row rejected (reason names the rule and the allowed range) |
+| `Date` | ISO date (`YYYY-MM-DD`), a Friday, 1 to 39 weeks after the last week of known sales; ambiguous forms such as `02/11/2012` are rejected, not guessed | row rejected (reason names the rule and the allowed range) |
 | `IsHoliday` | optional; true/false or 1/0 | invalid value: row rejected; disagrees with the holiday calendar: calendar value used, warning logged |
 | repeated `Store, Dept, Date` | only the first is kept | later copies rejected |
 | missing required column, empty or unreadable file | | whole run stops with exit code 2 |
@@ -83,3 +83,12 @@ This document describes how the system turns raw data into a saved model, and ho
 ## 6. Logging and run records
 
 Every batch run gets a short run ID that appears on every log line (console and `logs/predict_batch.log`). The run summary (`<output>_run_summary.json`) is written for every run, including failed ones (`status: failed`, with the error and exit code), so a scheduler or monitoring job always has a machine-readable result. For completed runs it records the counts (read, scored, rejected, fallback, new series), the reasons for rejection, the time spent in each stage, the throughput in rows per second, and the model version and checksum, so any output file can be traced back to the exact model that produced it. The API logs each request with its status code and latency.
+
+## 7. Performance and robustness
+
+Measured by `python -m src.serving.benchmark` and `python -m src.serving.robustness`; results in `reports/benchmark.md` and `reports/robustness.md`.
+
+* **Throughput:** the model step takes about 90% of batch time from 10,000 rows upward, so the pipeline around it adds little overhead. Larger batches are more efficient because the fixed per-call cost is spread over more rows.
+* **Latency:** profiling showed that the year-ago lag lookup originally searched the full 143-week sales history for every request, close to 90% of single-record scoring time. The service now keeps only the 41 weeks a forecast can need and, for small requests, only the requested store-departments' history. The feature function is unchanged and a test confirms identical features; API latency fell about threefold.
+* **Robustness:** 26 edge cases across missing values, unobserved categories, extreme outliers, malformed inputs and system failures, each run against the real model through the user-facing path and checked against the expected behaviour.
+
