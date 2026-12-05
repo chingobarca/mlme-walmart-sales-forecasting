@@ -61,7 +61,8 @@ class IntervalCalibrator:
         return cal
 
     def save(self, path: Path, **extra) -> None:
-        path.write_text(json.dumps({**self.to_dict(), **extra}, indent=2), encoding="utf-8")
+        # Always "\n" line endings: the file's checksum must be identical on Windows, macOS and Linux
+        path.write_text(json.dumps({**self.to_dict(), **extra}, indent=2), encoding="utf-8", newline="\n")
 
     @classmethod
     def load(cls, path: Path) -> "IntervalCalibrator":

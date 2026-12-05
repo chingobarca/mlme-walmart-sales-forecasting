@@ -15,8 +15,8 @@ Forecast weekly sales for each Walmart store-department pair, using a strict tim
 | 1 | Project setup: structure, pinned environment, data check | Done |
 | 2 | Problem formulation, data pipeline, time-based split, leakage audit | Done |
 | 3 | Baselines, LightGBM model, prediction intervals, rolling backtest, saved artifacts | Done |
-| 4 | Batch scoring CLI with input validation and logging | Planned |
-| 5 | Throughput benchmark, edge-case tests, fallback logic | Planned |
+| 4 | Batch scoring CLI and REST API: validation, logging, error codes, fallback | Done |
+| 5 | Throughput and latency benchmark, robustness tests | Planned |
 | 6 | Monitoring blueprint: drift, system metrics, retraining triggers | Planned |
 | 7 | Final report and repository polish | Planned |
 
@@ -33,7 +33,8 @@ mlme-walmart-sales-forecasting/
 │   └── processed/       # pipeline outputs (generated, not committed)
 ├── docs/
 │   ├── problem_formulation.md   # objective, maths, split and leakage design
-│   └── model_development.md     # baselines, model choice, metrics, evaluation protocol
+│   ├── model_development.md     # baselines, model choice, metrics, evaluation protocol
+│   └── architecture.md          # system diagram, data contract, status codes, fallback
 ├── artifacts/
 │   ├── model.joblib             # fitted preprocessing + LightGBM pipeline (one file)
 │   ├── prediction_intervals.json  # calibration for the 80% prediction intervals
@@ -57,10 +58,16 @@ mlme-walmart-sales-forecasting/
 │   ├── intervals.py     # 80% prediction intervals from past forecast errors
 │   ├── train.py         # baselines, model training, evaluation, artifact saving
 │   ├── backtest.py      # rolling-origin backtest (four expanding-window folds)
-│   └── serving/         # batch scoring entry point (step 4)
+│   └── serving/
+│       ├── predict_batch.py  # batch scoring CLI (primary inference path)
+│       ├── app.py            # REST API: /health, /predict (secondary path)
+│       ├── service.py        # loads artifacts once; features, model, fallback, intervals
+│       ├── validation.py     # input data contract shared by CLI and API
+│       └── schemas.py        # Pydantic request and response schemas
 └── tests/
     ├── test_data_pipeline.py    # pipeline and leakage tests (synthetic data, no download needed)
-    └── test_model.py            # metric, model, baseline and interval tests (synthetic data)
+    ├── test_model.py            # metric, model, baseline and interval tests (synthetic data)
+    └── test_serving.py          # validation, CLI exit codes, fallback, API, training-serving parity
 ```
 
 ## Setup
@@ -77,8 +84,8 @@ python -m venv .venv
 .venv\Scripts\activate          # Windows
 source .venv/bin/activate       # macOS / Linux
 
-# 3. Install pinned dependencies
-pip install -r requirements.txt
+# 3. Install pinned dependencies (into the activated environment)
+python -m pip install -r requirements.txt
 
 # 4. Download the data (see data/README.md), then verify it
 python -m src.check_data
@@ -107,7 +114,7 @@ python -m src.backtest        # rolling-origin backtest over four origins (about
 pytest -q                     # unit tests
 ```
 
-Expected: the pipeline logs 12 `PASS` lines, training ends with `Test WMAE: model 1632 vs seasonal naive 1813`, the backtest ends with `Model beats seasonal naive in 4 of 4 folds`, and the tests report `12 passed`. LightGBM uses parallel threads, so the last digit of some validation numbers can differ slightly between computers; the committed reports come from the run that produced the committed model. The pipeline stops with an error if any leakage check fails. Resulting split:
+Expected: the pipeline logs 12 `PASS` lines, training ends with `Test WMAE: model 1632 vs seasonal naive 1813`, the backtest ends with `Model beats seasonal naive in 4 of 4 folds`, and the tests report `20 passed`. LightGBM uses parallel threads, so the last digit of some validation numbers can differ slightly between computers; the committed reports come from the run that produced the committed model. The pipeline stops with an error if any leakage check fails. Resulting split:
 
 | Split | Dates | Weeks | Rows | Holiday weeks |
 |---|---|---|---|---|
@@ -131,6 +138,57 @@ See `docs/problem_formulation.md` for the reasoning and `reports/leakage_audit.m
 * A rolling-origin backtest over four time origins confirms the gain: the model beats the baseline in all four folds.
 
 Details, ablations, segment errors and interval checks are in `reports/model_report.md`, the backtest in `reports/backtest.md`, and the design choices in `docs/model_development.md`.
+
+## Score new data (batch CLI)
+
+The primary inference path scores a whole file of store-department-weeks with the committed model (no retraining needed; only the raw data must be downloaded). Kaggle's `test.csv` (39 unseen weeks, no sales) is the example input:
+
+```bash
+python -m src.serving.predict_batch --input data/raw/test.csv --output outputs/forecasts.csv
+```
+
+It loads the model once (checking the artifact checksums), validates every row, scores the valid ones in one vectorised pass and writes:
+
+| File | Content |
+|---|---|
+| `outputs/forecasts.csv` | one row per record: `Id`, forecast, 80% interval, prediction source and flags |
+| `outputs/forecasts_rejected.csv` | rows that failed validation, with the reason (only if any) |
+| `outputs/forecasts_run_summary.json` | run ID, row counts, time per stage, rows per second, model version and checksum |
+| `logs/predict_batch.log` | the run log |
+
+Example output:
+
+```
+Id,Store,Dept,Date,forecast,lower_80,upper_80,prediction_source,new_series,has_year_ago_sales,model_version
+1_1_2012-11-02,1,1,2012-11-02,38955.39,35451.81,44327.11,model,False,True,20261204
+1_1_2012-11-09,1,1,2012-11-09,20745.57,18402.65,24775.48,model,False,True,20261204
+```
+
+Exit codes: `0` success, `3` completed with rejected or fallback rows, `2` input error, `4` model artifact error, `1` unexpected error. The input contract, fallback behaviour and architecture diagram are in `docs/architecture.md`.
+
+## Serve on demand (REST API, optional)
+
+The same model and validation are also available over HTTP:
+
+```bash
+uvicorn src.serving.app:app --port 8000
+```
+
+Interactive documentation: http://127.0.0.1:8000/docs. Example request from a second terminal (macOS / Linux):
+
+```bash
+curl -X POST http://127.0.0.1:8000/predict -H "Content-Type: application/json" \
+     -d '{"records": [{"Store": 1, "Dept": 1, "Date": "2012-11-02"}]}'
+```
+
+Windows PowerShell:
+
+```powershell
+Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/predict -ContentType "application/json" `
+  -Body '{"records": [{"Store": 1, "Dept": 1, "Date": "2012-11-02"}]}' | ConvertTo-Json -Depth 5
+```
+
+`GET /health` reports whether the model is loaded and which weeks can be forecast. Malformed requests return `422` with the reason.
 
 ## Data
 

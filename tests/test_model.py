@@ -59,7 +59,7 @@ def test_seasonal_naive_falls_back_to_series_mean():
     assert preds[1] == pytest.approx(eval_df["sales_lag_52"].iloc[1])
 
 
-def test_intervals_reach_target_coverage_and_scale_with_forecast_size():
+def test_intervals_reach_target_coverage_and_scale_with_forecast_size(tmp_path):
     rng = np.random.default_rng(1)
     pred = rng.uniform(100, 10000, 20000)
     actual = pred + rng.normal(0, 0.1 * pred)  # errors grow with the forecast
@@ -69,5 +69,7 @@ def test_intervals_reach_target_coverage_and_scale_with_forecast_size():
     lo, hi = cal.predict(np.array([200.0, 9000.0]))
     width = hi - lo
     assert 0 < width[0] < width[1]  # a large forecast gets a wider range than a small one
-    restored = IntervalCalibrator.from_dict(cal.to_dict())  # JSON round trip used by the artifact
+    cal.save(tmp_path / "intervals.json")
+    assert b"\r" not in (tmp_path / "intervals.json").read_bytes()  # same bytes (and checksum) on every OS
+    restored = IntervalCalibrator.load(tmp_path / "intervals.json")  # JSON round trip used by the artifact
     assert np.allclose(restored.predict(pred[:5])[0], cal.predict(pred[:5])[0], atol=0.01)

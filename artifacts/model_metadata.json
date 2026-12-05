@@ -1,7 +1,7 @@
 {
   "model_name": "walmart-weekly-sales-lgbm",
-  "model_version": "20261204",
-  "created_utc": "2026-12-04T11:43:31+00:00",
+  "model_version": "20261205",
+  "created_utc": "2026-12-05T04:35:14+00:00",
   "artifact": {
     "file": "model.joblib",
     "sha256": "db08895fcacca9047ccd6d8ccfdfd3b8f1d7b4d9d920c72531534e9f0b808c32",
@@ -11,7 +11,7 @@
     "file": "prediction_intervals.json",
     "level": 0.8,
     "bands": 10,
-    "sha256": "6d8015e3385b1e9a02b21d76201ff4adccb6755d62599a271ec1895d7b8fc65d",
+    "sha256": "15e39215332ef25499237ba3e73281ec4d558919ddff83c9fe3ddcb8e31ff472",
     "method": "empirical error quantiles per band of forecast size"
   },
   "task": "weekly sales regression per store-department, horizon 1-39 weeks",
@@ -104,7 +104,7 @@
       "WMAE": 2044.3258357505397,
       "MAE": 1925.8905552957704,
       "WAPE": 0.11199973799029365,
-      "Bias": -0.001435549654574018
+      "Bias": -0.0014355496545740188
     },
     "test": {
       "WMAE": 1631.86000950251,

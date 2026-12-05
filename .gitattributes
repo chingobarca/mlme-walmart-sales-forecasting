@@ -1,2 +1,5 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+# Model artifacts are stored byte for byte (no line-ending conversion), so their
+# SHA-256 checksums in model_metadata.json verify on every operating system
+artifacts/** binary

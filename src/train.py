@@ -313,7 +313,7 @@ def run() -> None:
                              "scikit-learn": sklearn.__version__, "pandas": pd.__version__,
                              "numpy": np.__version__},
     }
-    (ARTIFACT_DIR / "model_metadata.json").write_text(json.dumps(metadata, indent=2), encoding="utf-8")
+    (ARTIFACT_DIR / "model_metadata.json").write_text(json.dumps(metadata, indent=2), encoding="utf-8", newline="\n")
 
     # 4. Reports ----------------------------------------------------------------
     plot_test_forecast(test)
